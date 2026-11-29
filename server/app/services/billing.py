@@ -86,11 +86,24 @@ REGISTRATION_TTL_SECONDS = 30 * 60
 
 SDK_URL = "https://js.tosspayments.com/v2/standard"
 
-#: Toss's `requestBillingAuth` method per kind. The v2 SDK documents exactly two: 신용·체크카드 (CARD)
-#: and 계좌이체. It documents **no** registration method for Toss Pay or Naver Pay, so those kinds have
-#: no entry here and stay unavailable until Toss supplies the integration contract for the easy-pay
-#: billing MID — the alternative would be inventing an API.
-_BILLING_AUTH_METHOD = {DOMESTIC_CARD: "CARD", FOREIGN_CARD: "CARD"}
+#: What `requestBillingAuth` is called with, per kind. From Toss's own published SDK types
+#: (`@tosspayments/tosspayments-sdk` 2.5.0 and later, `CardBillingAuthRequest`): a card opens the standard
+#: registration window; Toss Pay and Naver Pay open their own (`flowMode: 'DIRECT'` + `easyPay`). Both easy-pay
+#: registrations need Toss's separate screening on the merchant, which only a live registration can prove — hence the
+#: `VERIFIED` capability every live method needs. There is no entry here, and no server API, for anything else.
+_BILLING_AUTH: dict[str, dict[str, str]] = {
+    DOMESTIC_CARD: {"method": "CARD"},
+    FOREIGN_CARD: {"method": "CARD"},
+    TOSS_PAY: {"method": "CARD", "flowMode": "DIRECT", "easyPay": "TOSSPAY"},
+    NAVER_PAY: {"method": "CARD", "flowMode": "DIRECT", "easyPay": "NAVERPAY"},
+}
+EASY_PAY_KINDS = frozenset({TOSS_PAY, NAVER_PAY})
+
+
+def billing_auth_request(kind: str) -> dict[str, str]:
+    """The method-specific part of the hosted registration call. Public values; the browser passes them through."""
+    return dict(_BILLING_AUTH[kind])
+
 
 _CAPABILITY_VALUES = ("UNVERIFIED", "VERIFIED", "BLOCKED")
 
@@ -201,7 +214,7 @@ def availability(kind: str, *, currency: str | None = None, s: Settings | None =
     cap = capability(kind, s)
     if cap == "BLOCKED":
         return no("PROVIDER_CAPABILITY_BLOCKED")
-    if kind not in _BILLING_AUTH_METHOD:
+    if kind not in _BILLING_AUTH:
         return no("PROVIDER_SPEC_REQUIRED")
     if mode == "live" and cap != "VERIFIED":
         return no("CAPABILITY_UNVERIFIED")
@@ -233,9 +246,28 @@ def production_violations(s: Settings) -> list[str]:
             out.append(f"{name}_MID is not the contracted live MID for this merchant.")
         if not m.security_key:
             out.append(f"{name}_SECURITY_KEY is required in production (webhook verification).")
+    for name, origin in (("HG_TOSS_RETURN_ORIGIN", s.toss_return_origin), ("HG_PUBLIC_API_ORIGIN", s.public_api_origin)):
+        if not public_https_origin(origin):
+            out.append(f"{name} must be a public https:// origin (not localhost, not a tunnel).")
     if not _envelope_key_valid(s):
         out.append("HG_PAYMENT_TOKEN_ENCRYPTION_KEY (32 bytes, base64url) is required to store billing keys.")
     return out
+
+
+#: Tunnel services that expose a developer's machine. Never a payment callback.
+_TUNNEL_SUFFIXES = (".ngrok.io", ".ngrok.app", ".ngrok.dev", ".ngrok-free.app", ".ngrok-free.dev", ".trycloudflare.com",
+                    ".loca.lt", ".localtunnel.me", ".serveo.net")
+
+
+def public_https_origin(origin: str | None) -> bool:
+    """An https origin on a real public name — what a live payment may call back to."""
+    from urllib.parse import urlsplit
+
+    from app.services.payments import _private_host
+
+    u = urlsplit((origin or "").strip())
+    host = (u.hostname or "").lower()
+    return u.scheme == "https" and "." in host and not _private_host(host) and not host.endswith(_TUNNEL_SUFFIXES)
 
 
 def _envelope_key_valid(s: Settings) -> bool:
@@ -578,7 +610,15 @@ CAPABILITY_CODES = {"NOT_SUPPORTED_METHOD", "FORBIDDEN_REQUEST", "UNAUTHORIZED_K
 
 #: Outcomes of a charge call that leave it unknown whether money moved. The order stays CHARGING and is
 #: resolved by asking Toss, never by guessing.
-INDETERMINATE_CODES = {"NETWORK", "BAD_RESPONSE", "IDEMPOTENT_REQUEST_PROCESSING"}
+INDETERMINATE_CODES = {"NETWORK", "BAD_RESPONSE", "IDEMPOTENT_REQUEST_PROCESSING", "PROVIDER_ERROR", "UNKNOWN",
+                       "UNKNOWN_PAYMENT_ERROR", "FAILED_INTERNAL_SYSTEM_PROCESSING", "FAILED_DB_PROCESSING",
+                       # Toss already holds a payment for this attempt's order id: what it is must be asked, not assumed.
+                       "DUPLICATED_ORDER_ID", "ALREADY_PROCESSED_PAYMENT"}
+
+
+def indeterminate(exc: ProviderError) -> bool:
+    """Does this refusal leave it unknown whether money moved? Any 5xx does: the provider failed, the card did not."""
+    return exc.code in INDETERMINATE_CODES or (getattr(exc, "http_status", None) or 0) >= 500
 
 
 # --------------------------------------------------------------------------------------------- webhooks

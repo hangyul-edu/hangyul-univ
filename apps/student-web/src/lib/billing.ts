@@ -48,7 +48,8 @@ export async function openPaymentMethodRegistration(r: PaymentRegistration): Pro
   const toss = window.TossPayments;
   if (!toss) throw new Error('payment_sdk_unavailable');
   await toss(r.client_key).payment({ customerKey: r.customer_key }).requestBillingAuth({
-    method: r.method,
+    // Card, or an easy pay's own window (`flowMode` + `easyPay`): the server says which, this passes it through.
+    ...(r.auth_request ?? { method: r.method }),
     successUrl: r.success_url,
     failUrl: r.fail_url,
     // The current tab, on every device: an iframe cannot host an issuer's 3-D Secure page reliably, and the
@@ -57,6 +58,16 @@ export async function openPaymentMethodRegistration(r: PaymentRegistration): Pro
     ...(r.customer_name ? { customerName: r.customer_name } : {}),
     ...(r.customer_email ? { customerEmail: r.customer_email } : {}),
   });
+}
+
+/**
+ * Is this page served from a developer's own machine? The instant-approve demo provider is a development tool: on a
+ * public address its button is never drawn, whatever the server says its provider is.
+ */
+export function onPrivateHost(hostname: string = typeof window === 'undefined' ? '' : window.location.hostname): boolean {
+  const h = hostname.toLowerCase();
+  return h === 'localhost' || h === '[::1]' || h.endsWith('.localhost') || h.endsWith('.local')
+    || /^(127|10)\.\d+\.\d+\.\d+$/.test(h) || /^192\.168\.\d+\.\d+$/.test(h) || /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(h);
 }
 
 /** The i18n key for each kind of payment method. Customer words only — never the provider's vocabulary. */
@@ -75,7 +86,7 @@ const FAILURES = new Set([
   'AUTH_CANCELLED', 'AUTH_FAILED', 'KEY_ISSUE_FAILED', 'METHOD_UNAVAILABLE', 'CARD_DECLINED', 'INSUFFICIENT_FUNDS',
   'EXPIRED_CARD', 'SUSPENDED_CARD', 'LIMIT_EXCEEDED', 'PROVIDER_TEMPORARY', 'DUPLICATE_REQUEST', 'CURRENCY_MISMATCH',
   'PAYMENT_IN_PROGRESS', 'PAYMENT_METHOD_REQUIRED', 'AMOUNT_MISMATCH', 'TOO_MANY_PAYMENT_ATTEMPTS', 'PAYMENT_UNAVAILABLE',
-  'ORDER_NOT_PAYABLE', 'REGISTRATION_CLOSED',
+  'ORDER_NOT_PAYABLE', 'REGISTRATION_CLOSED', 'PAYMENT_UNDER_REVIEW', 'PLAN_ALREADY_ACTIVE',
 ]);
 
 export function failureKey(code: string | null | undefined): string {

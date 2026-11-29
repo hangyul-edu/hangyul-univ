@@ -609,6 +609,7 @@ def deadlines(days: int = Query(30, ge=1, le=180), p: Principal = Depends(requir
 def agency_orders(p: Principal = Depends(require_agency_or_hangyul), db: Session = Depends(get_db)):
     """Service purchases of the agency's students (amounts are provider records; demo payments are flagged)."""
     from app.models import Payment
+    from app.models.business import StudentPaymentMethod
 
     rows = db.execute(
         select(Order, ServiceProduct, User).join(ServiceProduct, ServiceProduct.id == Order.product_id).join(User, User.id == Order.user_id)
@@ -621,6 +622,7 @@ def agency_orders(p: Principal = Depends(require_agency_or_hangyul), db: Session
                or db.scalar(select(Payment).where(Payment.order_id == o.id).order_by(Payment.created_at.desc())))
         attempts = db.scalar(select(func.count()).select_from(Payment).where(Payment.order_id == o.id)) or 0
         raw = (pay.raw or {}) if pay else {}
+        used = db.get(StudentPaymentMethod, pay.payment_method_id) if pay and pay.payment_method_id else None
         out.append({"id": str(o.id), "student": ser_user_public(u), "product_code": prod.code, "product_name": prod.name_en, "status": o.status.value,
                     "kind": o.kind, "amount_minor": o.amount_minor, "currency": o.currency, "paid_at": iso(o.paid_at), "created_at": iso(o.created_at),
                     "provider": pay.provider if pay else None, "is_demo_payment": bool(pay and pay.provider == "demo"),
@@ -631,6 +633,9 @@ def agency_orders(p: Principal = Depends(require_agency_or_hangyul), db: Session
                     "provider_mid": (pay.provider_mid if pay else None),
                     "failure_code": (pay.failure_code if pay else None),
                     "method": raw.get("method"),
+                    "add_on_code": (o.plan_snapshot or {}).get("code") if o.kind == "ADD_ON" else None,
+                    "catalog_version": o.catalog_version,
+                    "paid_with": {"kind": used.kind, "brand": used.card_brand, "masked_number": used.masked_number} if used else None,
                     "receipt_url": raw.get("receiptUrl"),
                     "refunded_amount_minor": o.refund_amount_minor or 0, "refunded_at": iso(o.refunded_at),
                     "refund_reason": o.refund_reason})

@@ -448,7 +448,10 @@ export interface ServiceProduct {
   /** V15: machine-readable scope. `features` is display only — see packages/types/src/plans.ts. */
   entitlements: PlanEntitlements;
   recommended: boolean;
+  /** The default (international) price. */
   price: { id: UUID; currency: string; amount_minor: number; is_demo: boolean } | null;
+  /** Every price list this plan is sold in, by currency. Which one is charged follows from the payment method. */
+  prices?: Partial<Record<PlanCurrency, { id: UUID; currency: string; amount_minor: number; is_demo: boolean }>>;
 }
 export interface ServicesResponse {
   products: ServiceProduct[]; owned: string[]; plan: StudentPlan | null;
@@ -491,6 +494,9 @@ export interface PaymentResult {
   amount_minor: number; currency: string; paid_at: string | null;
   payment_state: PaymentState; one_time: true;
   method: string | null; receipt_url: string | null; refunded_amount_minor?: number;
+  /** How it was paid, as the receipt says it. Masked by the server; survives the method being removed. */
+  paid_with?: { kind: PaymentMethodKind; brand: string | null; masked_number: string | null } | null;
+  catalog_version?: string | null;
   assignment?: { organization: string; organization_id: UUID } | null;
   already_paid?: boolean;
   /** Present on a 202: the charge was sent and its outcome is being confirmed with the provider. */
@@ -507,6 +513,9 @@ export interface AgencyOrderRow {
   payment_state?: PaymentState; one_time?: true; attempts?: number;
   provider_ref?: string | null; provider_mid?: string | null; failure_code?: string | null;
   method?: string | null; receipt_url?: string | null;
+  /** The add-on an ADD_ON order bought; how the order was paid (masked); the catalogue it was sold under. */
+  add_on_code?: string | null; catalog_version?: string | null;
+  paid_with?: { kind: PaymentMethodKind; brand: string | null; masked_number: string | null } | null;
   refunded_amount_minor?: number; refunded_at?: string | null; refund_reason?: string | null;
 }
 export interface AgencyStudentRow {
@@ -1316,7 +1325,7 @@ export interface DirectoryRegions {
 // ---------- V15: the service plans (single source of truth — see plans.ts) ----------
 export * from './plans';
 export * from './admissions';
-import type { CountedEntitlement, PlanCode, PlanEntitlements } from './plans';
+import type { CountedEntitlement, PlanCode, PlanCurrency, PlanEntitlements } from './plans';
 
 /**
  * What a student's purchased plan promises, what has been delivered, and what is left (REPORT §117).
@@ -1671,6 +1680,8 @@ export type PaymentMethodKind = 'DOMESTIC_CARD' | 'FOREIGN_CARD' | 'TOSS_PAY' | 
 export interface StudentPaymentMethod {
   id: UUID;
   kind: PaymentMethodKind;
+  /** The currency this method pays in (its merchant's). Absent from servers that predate the KRW list. */
+  currency?: string | null;
   /** Card network or wallet name, as the provider reported it. */
   brand: string | null;
   /** `•••• 4242` — Hangyul's own mask, not the provider's longer one. */
@@ -1711,6 +1722,8 @@ export interface PaymentRegistration {
   client_key: string;
   customer_key: string;
   method: 'CARD';
+  /** The complete method-specific part of the SDK call (a card, or an easy pay's own window). */
+  auth_request?: Record<string, string>;
   success_url: string;
   fail_url: string;
   customer_name: string | null;

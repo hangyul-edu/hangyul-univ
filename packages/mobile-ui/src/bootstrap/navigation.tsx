@@ -27,10 +27,11 @@ export function tabScreenOptions(fontsReady: boolean): BottomTabNavigationOption
       ? { backgroundColor: theme.color.surface, borderTopColor: theme.color.border, height: 60, paddingTop: 6, paddingBottom: 8 }
       : { backgroundColor: theme.color.surface, borderTopColor: theme.color.border },
     // Five tabs on a 360pt phone leave ~72pt per label, and many locales are longer than English. The label stays on one
-    // line and shrinks to fit (down to 80 %) rather than truncating to "Applicatio…".
+    // line and shrinks to fit (down to 80 %) rather than truncating to "Applicatio…". minHeight keeps react-native-web's
+    // flex layout from squeezing the label to half a line under the icon (the web bar's labels were cut through the middle).
     tabBarLabel: ({ color, children }) => (
       <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} allowFontScaling
-        style={[fontsReady ? { fontFamily: fontFamily.semibold } : { fontWeight: '600' }, { color, fontSize: 11, lineHeight: 14, textAlign: 'center' }]}>
+        style={[fontsReady ? { fontFamily: fontFamily.semibold } : { fontWeight: '600' }, { color, fontSize: 11, lineHeight: 14, minHeight: 14, textAlign: 'center' }]}>
         {children}
       </Text>
     ),

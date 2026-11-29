@@ -12,8 +12,9 @@ counsel has approved them — that remains OWNER_POLICY_REQUIRED (docs/LEGAL.md 
 from dataclasses import asdict, dataclass
 
 #: Document versions. Bumping one here invalidates nothing retroactively: old records keep the version they recorded.
-TERMS_VERSION = "2026-10-23"
-PRIVACY_VERSION = "2026-10-23"
+#: 2026-11-29: the statements about a partner agency were removed — there is none; Hangyul Univ operates directly.
+TERMS_VERSION = "2026-11-29"
+PRIVACY_VERSION = "2026-11-29"
 CROSS_BORDER_NOTICE_VERSION = "2026-10-23"
 MARKETING_VERSION = "2026-10-23"
 #: V29: the checkout summary now states the service contract notes (이용 안내) and the purchase snapshots the catalogue.

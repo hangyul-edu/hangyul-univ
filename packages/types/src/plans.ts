@@ -19,8 +19,13 @@
  *     unlimited unrelated documents, new documents, translation, notarization or work after the term;
  *   - Premium adds pre-arrival support from D-30, 30 days of settlement support and a dedicated team.
  *
+ * **V34 (2026-11-29): two fixed retail price lists.** The contract is V29's, unchanged; the owner added a domestic
+ * KRW price list beside the international USD one. Both are written here as fixed numbers — neither is computed from
+ * the other, and no exchange rate is read anywhere. Which list applies is decided by the **payment rail** (what the
+ * merchant that takes the payment settles in), never by the interface language.
+ *
  * Nothing here is a product decision taken in code: if a number here is wrong, the owner's document is the
- * place it is wrong. Prices are one-time USD purchases.
+ * place it is wrong. Every price is a one-time purchase.
  */
 
 /* ---------------------------------------------------------------------------------- catalogue version */
@@ -33,15 +38,37 @@
  * previous `shared/plans.json` under `shared/plan-catalog/<version>.json`.
  */
 export const SERVICE_CATALOG = {
-  version: '2026-10-30.v29',
-  effective_from: '2026-10-30',
-  source: 'Owner-approved Hangyul Univ service/pricing document (V29)',
-  previous: '2026-10-19.v15',
+  version: '2026-11-29.v34',
+  effective_from: '2026-11-29',
+  source: 'Owner-approved Hangyul Univ service/pricing document (V29) + owner-approved KRW price list (2026-11-29)',
+  previous: '2026-10-30.v29',
 } as const;
 
 /** Plan codes. These are the `ServiceProduct.code` values and the `?plan=` handoff values (lower-cased). */
 export const PLAN_CODES = ['BASIC', 'ALL_IN_ONE', 'PREMIUM'] as const;
 export type PlanCode = (typeof PLAN_CODES)[number];
+
+/* ---------------------------------------------------------------------------------- currencies */
+
+/**
+ * The currencies Hangyul's plans are sold in. `USD` is the international list and the default; `KRW` is the
+ * domestic list (Korean cards and Korean easy pay).
+ */
+export const PLAN_CURRENCIES = ['USD', 'KRW'] as const;
+export type PlanCurrency = (typeof PLAN_CURRENCIES)[number];
+/** The list a caller that names no rail is priced from. */
+export const DEFAULT_PLAN_CURRENCY: PlanCurrency = 'USD';
+
+export const isPlanCurrency = (v: unknown): v is PlanCurrency => (PLAN_CURRENCIES as readonly unknown[]).includes(v);
+
+/**
+ * Which price list to **show** before anybody has chosen how to pay. A Korean-language visitor is shown won, everyone
+ * else dollars. This is display only: the list an order is charged from is decided by the server from the payment
+ * rail, and the checkout always restates amount, currency and method before the charge.
+ */
+export function displayCurrencyFor(locale: string | null | undefined): PlanCurrency {
+  return (locale ?? '').toLowerCase().split(/[-_]/)[0] === 'ko' ? 'KRW' : DEFAULT_PLAN_CURRENCY;
+}
 
 /* ------------------------------------------------------------------------------------- graded scope */
 
@@ -117,12 +144,11 @@ export interface PlanDef {
   name_ko: string;
   name_en: string;
   /**
-   * **USD is the product currency (V17).** Only Hangyul's own service fee is in dollars; a university's
-   * tuition, dormitory and application fees stay KRW, charged by the university.
+   * The fixed retail price in each currency, in that currency's minor unit: USD in cents (`17_900` = $179), KRW in won
+   * (`239_000` = ₩239,000 — the won has no subdivision). `formatMoney(..., { minor: true })` renders both. Only
+   * Hangyul's own service fee is priced here; tuition, dormitory and application fees are the university's.
    */
-  currency: 'USD';
-  /** Minor units — cents. $179 is `17_900`. `formatMoney(..., { minor: true })` renders it. */
-  amount_minor: number;
+  prices: Readonly<Record<PlanCurrency, number>>;
   /** The strategically important plan. Exactly one is true. Hierarchy and copy, never a ribbon. */
   recommended: boolean;
   entitlements: PlanEntitlements;
@@ -135,7 +161,7 @@ const H = ['f1', 'f2', 'f3', 'f4', 'f5'] as const;
 export const PLANS: readonly PlanDef[] = [
   {
     code: 'BASIC', slug: 'basic', sort_order: 0, name_ko: '베이직', name_en: 'Basic',
-    currency: 'USD', amount_minor: 17_900, recommended: false, highlights: H,
+    prices: { USD: 17_900, KRW: 239_000 }, recommended: false, highlights: H,
     entitlements: {
       consultation_sessions: 1,
       support_window_type: 'DAYS',
@@ -160,7 +186,7 @@ export const PLANS: readonly PlanDef[] = [
   },
   {
     code: 'ALL_IN_ONE', slug: 'all_in_one', sort_order: 1, name_ko: '올인원', name_en: 'All-in-One',
-    currency: 'USD', amount_minor: 34_900, recommended: true, highlights: H,
+    prices: { USD: 34_900, KRW: 469_000 }, recommended: true, highlights: H,
     entitlements: {
       consultation_sessions: 1,
       support_window_type: 'DAYS',
@@ -185,7 +211,7 @@ export const PLANS: readonly PlanDef[] = [
   },
   {
     code: 'PREMIUM', slug: 'premium', sort_order: 2, name_ko: '프리미엄', name_en: 'Premium',
-    currency: 'USD', amount_minor: 59_900, recommended: false, highlights: H,
+    prices: { USD: 59_900, KRW: 799_000 }, recommended: false, highlights: H,
     entitlements: {
       consultation_sessions: 1,
       support_window_type: 'CONTRACT_TERM',
@@ -209,6 +235,9 @@ export const PLANS: readonly PlanDef[] = [
     },
   },
 ];
+
+/** A plan's fixed price in one currency, in minor units. The only way a surface gets a plan price. */
+export const planPrice = (plan: Pick<PlanDef, 'prices'>, currency: PlanCurrency): number => plan.prices[currency];
 
 export const PLAN_BY_CODE: Record<PlanCode, PlanDef> = Object.fromEntries(PLANS.map((p) => [p.code, p])) as Record<PlanCode, PlanDef>;
 
@@ -363,8 +392,15 @@ export const EXTERNAL_COSTS = ['application', 'tuition', 'visa', 'legalization',
  * pricing section, full text before checkout. Keys under `common:v29.pricing.notes.<key>`.
  */
 export const SERVICE_NOTES = [
-  'usd', 'exchange', 'external', 'documentsVary', 'visaDecision', 'agreement', 'premiumScope', 'newDocuments',
+  'usd', 'exchange', 'krw', 'external', 'documentsVary', 'visaDecision', 'agreement', 'premiumScope', 'newDocuments',
 ] as const;
+
+/** Notes that are only true of one price list. Every other note holds for both. */
+const NOTE_CURRENCY: Partial<Record<(typeof SERVICE_NOTES)[number], PlanCurrency>> = { usd: 'USD', exchange: 'USD', krw: 'KRW' };
+
+/** The notes to state next to a price in `currency` — a won price must not be explained in dollars. */
+export const serviceNotesFor = (currency: PlanCurrency) =>
+  SERVICE_NOTES.filter((k) => (NOTE_CURRENCY[k] ?? currency) === currency);
 
 /* ---------------------------------------------------------------------------------- additional services */
 
@@ -475,9 +511,8 @@ export interface PlanPresentation {
   code: PlanCode;
   slug: string;
   recommended: boolean;
-  currency: PlanDef['currency'];
-  /** Minor units — cents. The price is the manifest's; nothing downstream holds a number. */
-  amount_minor: number;
+  /** Minor units per currency. The prices are the manifest's; nothing downstream holds a number. */
+  prices: PlanDef['prices'];
   /** Namespace-qualified i18n keys, resolvable by any app that has the `marketing` bundle loaded. */
   name_key: string;
   description_key: string;
@@ -491,8 +526,7 @@ export function planPresentation(plan: PlanDef): PlanPresentation {
     code: plan.code,
     slug: plan.slug,
     recommended: plan.recommended,
-    currency: plan.currency,
-    amount_minor: plan.amount_minor,
+    prices: plan.prices,
     name_key: copyKey(plan.slug, 'name'),
     // `position` is the key the approved description has always lived under; renaming it would have made
     // this change a 57-file translation edit for no reader's benefit.

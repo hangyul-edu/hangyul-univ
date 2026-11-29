@@ -103,9 +103,9 @@ def _send_back(client, ops, essay_id):
 
 def test_manifest_is_the_v29_contract():
     m = ent_svc.manifest()
-    assert m["catalog"]["version"] == "2026-10-30.v29"
+    assert m["catalog"]["version"] == "2026-11-29.v34"
     p = {x["code"]: x for x in m["plans"]}
-    assert [p[c]["amount_minor"] for c in ("BASIC", "ALL_IN_ONE", "PREMIUM")] == [17_900, 34_900, 59_900]
+    assert [p[c]["prices"]["USD"] for c in ("BASIC", "ALL_IN_ONE", "PREMIUM")] == [17_900, 34_900, 59_900]
     e = {c: p[c]["entitlements"] for c in p}
     assert [e[c]["max_recommended_institutions"] for c in ("BASIC", "ALL_IN_ONE", "PREMIUM")] == [3, 5, 7]
     assert [e[c]["max_managed_applications"] for c in ("BASIC", "ALL_IN_ONE", "PREMIUM")] == [0, 2, 3]
@@ -332,7 +332,7 @@ def test_a_purchase_snapshots_the_contract_and_a_catalogue_change_does_not_rewri
     with SessionLocal() as db:
         eng = db.scalar(select(ServiceEngagement).where(ServiceEngagement.user_id == uuid.UUID(s["id"])))
         order = db.get(Order, eng.order_id)
-        assert order.catalog_version == eng.catalog_version == "2026-10-30.v29"
+        assert order.catalog_version == eng.catalog_version == "2026-11-29.v34"
         assert order.plan_snapshot["entitlements"]["essay_review_rounds"] == 2
         prod = db.scalar(select(ServiceProduct).where(ServiceProduct.code == "ALL_IN_ONE"))
         saved = dict(prod.entitlements)

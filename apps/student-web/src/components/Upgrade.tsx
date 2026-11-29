@@ -14,7 +14,7 @@
  * wanted, so the sheet's whole job is to say what it costs and get out of the way.
  */
 import { CircleAlert, X } from '@hangyul/icons';
-import { PLANS, upgradeOffer, type PlanCode } from '@hangyul/types';
+import { displayCurrencyFor, planPrice, PLANS, upgradeOffer, type PlanCode } from '@hangyul/types';
 import { ButtonLink, Callout, lockBodyScroll } from '@hangyul/ui';
 import { formatMoney, koParticle } from '@hangyul/utils';
 import { useEffect, useRef } from 'react';
@@ -84,7 +84,7 @@ export function UpgradeSheet({ current, feature, to, onClose }: {
   // not the difference, not the list price. Without a current plan this is a first purchase at the list price.
   const amount = offer
     ? t('v29.services.upgrade.amountPending')
-    : formatMoney(target.amount_minor, target.currency, locale, { minor: true, symbolOnly: true });
+    : formatMoney(planPrice(target, displayCurrencyFor(locale)), displayCurrencyFor(locale), locale, { minor: true, symbolOnly: true });
 
   return (
     <>

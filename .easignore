@@ -1,0 +1,36 @@
+# EAS Build uploads the repository root (npm workspaces). This file REPLACES .gitignore for that upload, so it repeats
+# the ignore rules that matter and drops everything the native apps never build from: design templates, docs and QA
+# evidence, the Python API, web build output and test reports. Never upload signing material.
+node_modules/
+**/node_modules/
+.expo/
+**/.expo/
+dist/
+**/dist/
+*.tsbuildinfo
+.env
+.env*
+*.keystore
+*.jks
+*.p8
+*.p12
+*.mobileprovision
+credentials.json
+**/credentials/
+apps/*-mobile/android/
+apps/*-mobile/ios/
+themeforest-eduan/
+themeforest-ynex/
+template-koreanasha/
+docs/
+result/
+server/
+e2e/
+infra/
+playwright-report/
+test-results/
+.vercel/
+.claude/
+*.apk
+*.aab
+*.ipa

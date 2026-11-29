@@ -10,6 +10,7 @@ key-in. The owner's rule is billing-key-only, with no ordinary-payment fallback.
 `sanitize()` keeps the handful of fields a human needs to reconcile a payment and drops everything else
 Toss returns, including the masked card number — a PAN fragment is still cardholder data.
 """
+import ipaddress
 import secrets
 from dataclasses import dataclass
 from typing import Protocol
@@ -64,6 +65,33 @@ class DemoProvider:
 
 class NotConfigured(RuntimeError):
     pass
+
+
+def _private_host(host: str) -> bool:
+    """Is this a name only a developer's own machine or network answers to?"""
+    host = host.strip().lower()
+    if host.startswith("["):
+        host = host[1:].partition("]")[0]
+    elif host.count(":") == 1:
+        host = host.partition(":")[0]
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_private or ip.is_loopback
+    except ValueError:
+        return bool(host) and ("." not in host or host.rsplit(".", 1)[-1] in ("localhost", "local", "test", "internal"))
+
+
+def demo_allowed(headers) -> bool:
+    """May the instant-approve demo provider answer **this** request?
+
+    Production refuses the demo provider at start-up, but a development server can be published through a tunnel
+    while `HG_ENV=development`, and there "Pay" would switch a plan on for free for anybody on the internet. A request
+    that names a public host — directly, or through the proxy that forwarded it — never reaches the demo provider.
+    """
+    hosts = [headers.get("host") or ""]
+    for name in ("x-forwarded-host", "x-original-host"):
+        hosts += [h for h in (headers.get(name) or "").split(",") if h.strip()]
+    return all(_private_host(h) for h in hosts)
 
 
 class ProviderError(RuntimeError):

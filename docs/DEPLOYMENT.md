@@ -6,7 +6,7 @@ headers, public-data pipeline) and [`deployment/VERCEL_ENV_MATRIX.md`](deploymen
 environment variable per app and for the API). Where those two files say the API is "not deployed" or "deferred",
 this file is the current statement.
 
-## 1. Current state (verified 2026-11-18)
+## 1. Current state (verified 2026-11-29)
 
 | Surface | Domain | Source | Hosting | State |
 |---|---|---|---|---|
@@ -17,7 +17,7 @@ this file is the current statement.
 | API (FastAPI, `/api/v1`, health `/healthz`) | same-origin `/api/*` on each domain | `server/` | **The owner's machine, behind an ngrok tunnel** | Connected, **not a production host** |
 | Native apps | — | `apps/student-mobile`, `apps/agency-mobile` (Operations/Admin), `apps/university-mobile` | not in stores | Android must be rebuilt from current source; iOS not built |
 
-All four web domains serve commit `fd2f4ba7` (`/build-info.json`).
+The commit each domain serves is in `/build-info.json`; the last verified release is in [REPORT.md](REPORT.md) §8.
 
 **The truthful one-line status:** the API is connected through a tunnel to a non-production host; a durable production
 API host and a seeded programme catalogue are open launch blockers. It is neither "API deferred/unavailable" nor
@@ -162,8 +162,11 @@ The same generator holds the `/api` rewrite target (`API_ORIGIN`), which current
 
 ## 9. Production launch checklist (open)
 
+0. The host package is [`infra/production/`](../infra/production/) (API + worker image, Redis, ClamAV, TLS edge for
+   `api.univ.talkhangyul.com`; PostgreSQL and object storage are managed services reached by URL). **Written, not yet run**:
+   the release workspace has no Docker and no cloud account for this product.
 1. Durable production API host on HTTPS (`api.univ.talkhangyul.com` or equivalent) with PostgreSQL, Redis, private S3
-   storage, ClamAV, the worker (`infra/systemd/hangyul-worker.service`), nginx config from `node scripts/ops/gen-nginx.mjs`.
+   storage, ClamAV, poppler-utils, the worker (`infra/systemd/hangyul-worker.service`), nginx config from `node scripts/ops/gen-nginx.mjs`.
 2. `HG_ENV=production` with real secrets; SendGrid / Twilio / Turnstile production credentials.
 3. Migrate and seed reference data; verify `/api/v1/universities` is non-empty.
 4. Point the four rewrites at the production host; remove the tunnel.
@@ -172,7 +175,7 @@ The same generator holds the `/api` rewrite target (`API_ORIGIN`), which current
 7. Native: rebuild Android from current source with the Play upload key; build iOS (Apple/EAS credentials) —
    [`mobile/STORE_READINESS.md`](mobile/STORE_READINESS.md).
 
-8. Payments (after 1–4, on the production host only): run migration `v33billing0001`; install the three live Toss
+8. Payments (after 1–4, on the production host only): run migrations to `v35krwprices01` (KRW prices); install the three live Toss
    billing merchants (`HG_TOSS_{DOMESTIC,FOREIGN,EASYPAY}_BILLING_{MID,CLIENT_KEY,SECRET_KEY,SECURITY_KEY,CURRENCY}`),
    `HG_PAYMENT_TOKEN_ENCRYPTION_KEY`, `HG_PAYMENT_PROVIDER=toss`, `HG_TOSS_ENV=live`,
    `HG_TOSS_RETURN_ORIGIN=https://app.univ.talkhangyul.com` into the host's secret store (never a Vercel variable, never

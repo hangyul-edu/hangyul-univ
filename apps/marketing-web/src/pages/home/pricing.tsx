@@ -38,8 +38,8 @@
 import { Band, Reveal, SectionHead, ArrowRightIcon } from '@hangyul/koreanasha-ui';
 import { useLocale } from '@hangyul/i18n';
 import {
-  ADD_ONS, COMPARE_GROUPS, COMPARE_ROWS, PLANS, SERVICE_NOTES, compareCell, planPresentation, planText,
-  type AddOnDef, type Cell, type CompareRow, type PlanDef,
+  ADD_ONS, COMPARE_GROUPS, COMPARE_ROWS, PLANS, PLAN_CURRENCIES, compareCell, displayCurrencyFor, planPresentation, planPrice, planText, serviceNotesFor,
+  type AddOnDef, type Cell, type CompareRow, type PlanCurrency, type PlanDef, type SERVICE_NOTES,
 } from '@hangyul/types';
 import { cx, formatMoney } from '@hangyul/utils';
 import { useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
@@ -74,7 +74,7 @@ function Tick({ className }: { className?: string }) {
 /** The plan's name, from the canonical presentation rather than from a key spelled out again. */
 const nameOf = (t: T, plan: PlanDef) => t(planPresentation(plan).name_key);
 
-function PlanCard({ plan }: { plan: PlanDef }) {
+function PlanCard({ plan, currency }: { plan: PlanDef; currency: PlanCurrency }) {
   const { t, locale } = useLocale('marketing');
   const { authenticated } = useStudentSession();
   // V21 b — the approved description and the five lines come from `@hangyul/types`, which is also what the
@@ -102,7 +102,7 @@ function PlanCard({ plan }: { plan: PlanDef }) {
           {/* V20 §2 — `symbolOnly`. The headline is the number; a `US$` prefix told a Korean reader which
               dollar before it told them the price, and `USD 179` (Malay) read as a database column. The
               plan is still priced, charged and recorded in USD; this is the card only. */}
-          <strong className="hg-num">{formatMoney(plan.amount_minor, plan.currency, locale, { minor: true, symbolOnly: true })}</strong>
+          <strong className="hg-num">{formatMoney(planPrice(plan, currency), currency, locale, { minor: true, symbolOnly: true })}</strong>
           <span className="kn-plan__once">{t('v15.pricing.perStudent')}</span>
         </p>
         {/* Five lines, and only the five that decide between plans. Not fifteen checkmarks: a card that
@@ -349,7 +349,7 @@ function AddOns() {
 
 /** V31: the eight V29 notes, grouped by what they are about (no new policy; same keys, same words). */
 const NOTE_GROUPS: { key: 'payment' | 'costs' | 'scope' | 'visa'; notes: (typeof SERVICE_NOTES)[number][] }[] = [
-  { key: 'payment', notes: ['usd', 'exchange'] },
+  { key: 'payment', notes: ['krw', 'usd', 'exchange'] },
   { key: 'costs', notes: ['external', 'newDocuments'] },
   { key: 'scope', notes: ['documentsVary', 'premiumScope', 'agreement'] },
   { key: 'visa', notes: ['visaDecision'] },
@@ -361,8 +361,9 @@ const NOTE_GROUPS: { key: 'payment' | 'costs' | 'scope' | 'visa'; notes: (typeof
  * what is inside, and — opened — four labelled groups in two columns (one column on phones). The same notes are
  * stated again at checkout, before payment.
  */
-function ServiceNotes() {
+function ServiceNotes({ currency }: { currency: PlanCurrency }) {
   const { t } = useLocale('marketing');
+  const shown = serviceNotesFor(currency);
   return (
     <details className="kn-notes" id="plan-notes">
       <summary className="kn-notes__toggle">
@@ -377,7 +378,7 @@ function ServiceNotes() {
           <section key={g.key} className="kn-notes__group" aria-labelledby={`notes-${g.key}`}>
             <h4 id={`notes-${g.key}`} className="kn-notes__gtitle">{t(`common:v31.pricing.notes.group.${g.key}`)}</h4>
             <ul className="kn-notes__list">
-              {g.notes.map((k) => <li key={k}>{koreanasha(t(`common:v29.pricing.notes.${k}`))}</li>)}
+              {g.notes.filter((k) => shown.includes(k)).map((k) => <li key={k}>{koreanasha(t(`common:v29.pricing.notes.${k}`))}</li>)}
             </ul>
           </section>
         ))}
@@ -386,22 +387,50 @@ function ServiceNotes() {
   );
 }
 
-export function Pricing() {
+/**
+ * Two fixed price lists, one shown at a time: won for a Korean reader, dollars for everyone else. The switch is for the
+ * student in Seoul reading English (Korean card, won) and the one abroad reading Korean. It changes what is printed
+ * here and nothing else — the checkout prices the order from the payment method and restates amount and currency.
+ */
+function CurrencySwitch({ value, onChange }: { value: PlanCurrency; onChange: (c: PlanCurrency) => void }) {
   const { t } = useLocale('marketing');
+  return (
+    <div className="kn-currency" role="radiogroup" aria-label={t('v34.pricing.currency')}>
+      {[...PLAN_CURRENCIES].map((c) => (
+        <button key={c} type="button" role="radio" aria-checked={value === c} tabIndex={value === c ? 0 : -1} className="kn-currency__opt"
+          onClick={() => onChange(c)}
+          onKeyDown={(e: KeyboardEvent<HTMLButtonElement>) => {
+            if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+            e.preventDefault();
+            onChange(PLAN_CURRENCIES[(PLAN_CURRENCIES.indexOf(value) + 1) % PLAN_CURRENCIES.length]!);
+            (e.currentTarget.parentElement?.querySelector('[aria-checked="false"]') as HTMLElement | null)?.focus();
+          }}>
+          <span aria-hidden>{c === 'KRW' ? '₩' : '$'}</span> {c}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function Pricing() {
+  const { t, locale } = useLocale('marketing');
+  const [picked, setPicked] = useState<PlanCurrency | null>(null);
+  const currency = picked ?? displayCurrencyFor(locale);
   return (
     <Band id="pricing" labelledBy="pricing-title" className="kn-pricing">
       <SectionHead reveal id="pricing-title" title={koreanasha(t('v15.pricing.title'))} lede={koreanasha(t('v15.pricing.lede'))} />
+      <CurrencySwitch value={currency} onChange={setPicked} />
       {/* The shared reveal, with the shared stagger. The plans arrive in the order they are read — which on
           a phone is not DOM order, so the delays are swapped there in CSS rather than here. */}
       <Reveal variant="stagger" className="kn-plans">
-        {PLANS.map((p) => <PlanCard key={p.code} plan={p} />)}
+        {PLANS.map((p) => <PlanCard key={p.code} plan={p} currency={currency} />)}
       </Reveal>
       <Reveal variant="rise" className="kn-compare-wrap">
         <Compare />
       </Reveal>
       <div className="kn-pricing__more">
         <AddOns />
-        <ServiceNotes />
+        <ServiceNotes currency={currency} />
       </div>
     </Band>
   );

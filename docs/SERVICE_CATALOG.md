@@ -1,21 +1,41 @@
 # Hangyul Univ — Service catalogue
 
-> Current catalogue: **`2026-10-30.v29`** (file renamed from `SERVICE_CATALOG_V29.md`; version history is kept in
+> Current catalogue: **`2026-11-29.v34`** (the V29 contract, unchanged, plus the KRW price list; version history is kept in
 > this document). The service is delivered by the Hangyul Univ operations team directly; "Agency workspace" below is
 > the internal Operations/Admin console (`apps/agency-web`).
 
 **Source of truth.** The owner-approved V29 service/pricing document (2026-10-30). This page is its technical and product
 translation; it is not legal policy. The machine-readable definition is
 [`packages/types/src/plans.ts`](../packages/types/src/plans.ts) → generated [`shared/plans.json`](../shared/plans.json)
-(`npm run plans:sync`). Catalogue version **`2026-10-30.v29`**, effective 2026-10-30. Previous version
-`2026-10-19.v15` is frozen at [`shared/plan-catalog/2026-10-19.v15.json`](../shared/plan-catalog/2026-10-19.v15.json).
+(`npm run plans:sync`). Catalogue version **`2026-11-29.v34`**, effective 2026-11-29. Previous versions are frozen under
+[`shared/plan-catalog/`](../shared/plan-catalog/) (`2026-10-30.v29`: same contract, USD prices only; `2026-10-19.v15`).
 Gates: `npm run qa:plans-v29`, `npm run qa:addons-v29`.
 
-## Plans — one-time USD purchases
+## Two fixed price lists
+
+| | Basic | All-in-One | Premium | Who pays it |
+|---|--:|--:|--:|---|
+| **USD** (default, international) | $179 | $349 | $599 | international payment methods |
+| **KRW** (domestic, owner-approved 2026-11-29) | ₩239,000 | ₩469,000 | ₩799,000 | Korean cards, Toss Pay, Naver Pay |
+
+- `prices: { USD: 17_900, KRW: 239_000 }` per plan in `plans.ts`, in each currency's minor unit (cents; the won has none).
+  Neither list is computed from the other: no exchange rate is read anywhere, at checkout or elsewhere.
+- **The payment method decides the list**, because a Toss merchant settles exactly one currency. The interface language
+  does not. Before a method is chosen the page shows one list (won for a Korean reader or when only won methods are
+  available, dollars otherwise); the checkout always restates amount, currency and method before the charge.
+- **The server prices the order.** `POST /me/orders` takes a plan code and the payment method (saved id, or the kind about to
+  be registered). A body with an amount is refused (422); a currency that is not the method's is refused
+  (`CURRENCY_MISMATCH`); a database price that differs from the shipped catalogue is never charged (503 + ops event).
+- The order stores currency, amount, catalogue version and a full snapshot; a later change rewrites nothing.
+- Database rows: `service_prices` (one per plan and currency, migration `v35krwprices01`).
+- Additional services have **USD prices only** — no KRW add-on prices are approved, so an add-on cannot be paid with a
+  Korean card yet (owner decision, ROADMAP).
+
+## Plans — one-time purchases
 
 | Service | Basic | All-in-One | Premium |
 |---|---|---|---|
-| Price | $179 | $349 | $599 |
+| Price (USD / KRW) | $179 / ₩239,000 | $349 / ₩469,000 | $599 / ₩799,000 |
 | For | choosing a direction and suitable universities first | support through applications and admission documents | support through application, visa, arrival and early settlement |
 | Diagnostic consultation | 1 | 1 | 1 |
 | Consultation support | 1 day | 3 days | throughout the contracted service term |
@@ -91,8 +111,9 @@ upgrade order (`UPGRADE_POLICY_REQUIRED`) and the UI shows what would change plu
 
 ## Service notes (이용 안내)
 
-Keys `common:v29.pricing.notes.*`, one disclosure under the pricing section and in full in the checkout summary: USD
-prices; card/FX fees may change the charged amount; third-party costs (application fees, tuition, visa fees,
+Keys `common:v29.pricing.notes.*` (`serviceNotesFor(currency)`: the won note with a won price, the dollar and exchange
+notes with a dollar price), one disclosure under the pricing section and in full in the checkout summary: currency;
+for USD, card/FX fees may change the charged amount; third-party costs (application fees, tuition, visa fees,
 translation/notarization, international delivery) are separate; required documents vary by nationality, education and
 level; visa support is preparation help — the authority decides; detailed schedule, editing scope, response time and
 scope may be set in the service agreement/order; Premium editing is limited to the contracted documents and schedule;

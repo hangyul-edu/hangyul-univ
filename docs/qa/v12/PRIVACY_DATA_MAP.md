@@ -131,7 +131,6 @@ policy omits it rather than inventing one.
 
 | Recipient | Consent record | What puts the data there | Policy section |
 |---|---|---|---|
-| agency | `SHARE_WITH_AGENCY` | the student buys a plan that includes agency support, or accepts an assignment | §3 |
 | university | `SHARE_WITH_UNIVERSITY` | the student submits an application to that university | §3 |
 | sponsor | `sponsor-link create/revoke record` | the student creates a read-only, expiring sponsor link and chooses its scopes | §3 |
 

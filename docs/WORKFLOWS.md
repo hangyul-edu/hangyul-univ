@@ -151,10 +151,10 @@ call.** Development reads codes through `GET /auth/verification/peek/{id}` (404 
 the connected API (2026-11-28) Turnstile is **not** configured (`captcha.required: false`) and OTP delivery runs in
 `providers` mode; `npm run qa:identity-live` needs the credentials on the host running it and was not re-run.
 
-**Plan purchase** — one-time, USD, billing-key rail. `POST /me/orders` (plan code; records a versioned `PURCHASE_TERMS`
+**Plan purchase** — one-time, billing-key rail, priced by the payment method (KRW or USD list). `POST /me/orders` (plan code + method; at most one open plan order per student; records a versioned `PURCHASE_TERMS`
 consent; state `PAYMENT_METHOD_REQUIRED` or `BILLING_KEY_READY`) → a saved payment method, or `POST /me/payment-methods/registrations`
 → Toss's hosted registration page → `/services/payment-methods/return` → `POST …/registrations/{id}/complete` (billing key
-issued and sealed; **nothing charged**) → the student confirms "Pay $349", one-time → `POST /me/orders/{id}/pay` (server
+issued and sealed; **nothing charged**) → the student confirms "Pay ₩469,000" (or "$349"), one-time → `POST /me/orders/{id}/pay` (server
 amount; `CHARGING` committed before the call; `Idempotency-Key: hg-charge-{order}-{attempt}`) → `PAID` → the engagement
 starts and the operations team assignment above opens. A declined charge leaves the order payable; an unknown outcome
 stays `CHARGING` until Toss is asked (poll, webhook or worker sweep). Registration and charge are limited to 10 attempts /

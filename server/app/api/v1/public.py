@@ -235,12 +235,16 @@ def plans(db: Session = Depends(get_db)):
     Deliberately **not** here: anything about who is asking. There is no regional pricing to resolve and no
     reason for an anonymous request to carry a country.
     """
+    from app.services import addons as addons_svc
+    from app.services import entitlements as ent_svc
+
     out = []
     for prod in db.scalars(
         select(ServiceProduct).where(ServiceProduct.is_active.is_(True)).order_by(ServiceProduct.sort_order)
         .options(selectinload(ServiceProduct.prices))
     ):
-        price = next((p for p in prod.prices if p.country_code is None), None)
+        prices = {p.currency: {"currency": p.currency, "amount_minor": p.amount_minor, "is_demo": p.is_demo}
+                  for p in prod.prices if p.country_code is None}
         out.append({
             "code": prod.code,
             "name_ko": prod.name_ko or prod.name_en,
@@ -249,13 +253,12 @@ def plans(db: Session = Depends(get_db)):
             "entitlements": prod.entitlements or {},
             "recommended": prod.is_recommended,
             "sort_order": prod.sort_order,
-            "price": {"currency": price.currency, "amount_minor": price.amount_minor, "is_demo": price.is_demo} if price else None,
+            # `price` is the default (international) list, kept for clients that predate the KRW one.
+            "price": prices.get(ent_svc.default_currency()),
+            "prices": prices,
         })
     # V29: the catalogue version and the add-on catalogue travel with the plans, so `qa:plans-v29` / `qa:addons-v29` can
     # prove the API sells exactly what the manifest says. Ranges are recommendations, never a charge.
-    from app.services import addons as addons_svc
-    from app.services import entitlements as ent_svc
-
     return {"plans": out, "catalog": ent_svc.manifest()["catalog"], "add_ons": addons_svc.catalogue()}
 
 

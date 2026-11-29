@@ -134,6 +134,13 @@
 }
 .hg-status--hollow::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--b-solid); }
 .hg-status--text { color: var(--b-fg); }
+/* Final release pass — a status never depends on a dot alone. States that need someone act in their semantic colour
+   and weight (with a halo on the dot); a complete state is quieter than an unfinished one; review stays restrained. */
+.hg-status.hg-tone-danger, .hg-status.hg-tone-warning { color: var(--b-fg); font-weight: var(--hg-weight-semibold); }
+.hg-status.hg-tone-danger::before, .hg-status.hg-tone-warning::before { box-shadow: 0 0 0 3px var(--b-bg); }
+.hg-status.hg-tone-danger.hg-status--hollow::before, .hg-status.hg-tone-warning.hg-status--hollow::before { box-shadow: inset 0 0 0 1.5px var(--b-solid), 0 0 0 3px var(--b-bg); }
+.hg-status.hg-tone-info { color: var(--b-fg); }
+.hg-status.hg-tone-success { color: var(--hg-text-secondary); }
 
 /* ---------- Badge — small, rectangular, sparse ---------- */
 .hg-badge {

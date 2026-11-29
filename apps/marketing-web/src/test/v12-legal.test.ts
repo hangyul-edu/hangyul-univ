@@ -99,7 +99,8 @@ describe('the processing inventory', () => {
   });
 
   it('only names recipients the product actually has a sharing state for', () => {
-    expect(DISCLOSURES.map((d) => d.key)).toEqual(['agency', 'university', 'sponsor']);
+    // Hangyul's own operations team is not a third party, and there is no external agency (2026-11-29).
+    expect(DISCLOSURES.map((d) => d.key)).toEqual(['university', 'sponsor']);
     for (const d of DISCLOSURES) {
       expect(d.consent).toBeTruthy();
       expect(d.trigger).toBeTruthy();

@@ -2,8 +2,9 @@ import hashlib
 import logging
 import uuid
 from datetime import date, datetime, timedelta
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
@@ -47,6 +48,7 @@ from app.models import (
     VisaCase,
 )
 from app.models.base import utcnow
+from app.models.business import StudentPaymentMethod
 from app.models.enums import (
     ApplicationStatus as S,
 )
@@ -671,11 +673,13 @@ def services(db: Session = Depends(get_db), p: Principal = Depends(require_stude
                            .options(selectinload(ServiceProduct.prices))):
         today = utcnow().date()
         valid = [pr for pr in prod.prices if (pr.valid_from is None or pr.valid_from <= today) and (pr.valid_to is None or pr.valid_to >= today)]
-        price = next((pr for pr in valid if pr.country_code is None), None) or (valid[0] if valid else None)
+        price = next((pr for pr in valid if pr.country_code is None and pr.currency == entitlements_svc.default_currency()), None)
         out.append({"code": prod.code, "name_key": prod.name_key, "name_en": prod.name_en, "name_ko": prod.name_ko,
                     "tagline_en": prod.tagline_en, "features": prod.features,
                     "entitlements": prod.entitlements or {}, "recommended": prod.is_recommended,
-                    "price": {"id": str(price.id), "currency": price.currency, "amount_minor": price.amount_minor, "is_demo": price.is_demo} if price else None})
+                    # `price` is the default (international) price, kept for clients that predate the KRW list.
+                    "price": _price_out(price) if price else None,
+                    "prices": {pr.currency: _price_out(pr) for pr in valid if pr.country_code is None}})
     # Payment recovery before anything is rendered (brief Part 17). If a payment succeeded at the provider
     # and the browser never came back, this is where the product finds out — not the student, by being asked
     # to pay a second time.
@@ -686,7 +690,7 @@ def services(db: Session = Depends(get_db), p: Principal = Depends(require_stude
     pending = db.scalar(select(Order).where(Order.user_id == p.id, Order.status == OrderStatus.PENDING, Order.kind != "ADD_ON")
                         .order_by(Order.created_at.desc()))
     history = db.execute(select(Order, ServiceProduct).join(ServiceProduct, ServiceProduct.id == Order.product_id)
-                         .where(Order.user_id == p.id, Order.status.in_([OrderStatus.PAID, OrderStatus.FAILED]))
+                         .where(Order.user_id == p.id, Order.status.in_([OrderStatus.PAID, OrderStatus.FAILED, OrderStatus.REFUNDED]))
                          .order_by(Order.created_at.desc()).limit(10)).all()
     return {
         "products": out,
@@ -718,23 +722,59 @@ def my_plan(p: Principal = Depends(require_student), db: Session = Depends(get_d
 
 
 class CheckoutIn(BaseModel):
-    product_code: str
+    """What the browser may say about a purchase: which plan, and how the student means to pay. **Never an amount** —
+    the price is resolved here from the catalogue, and a body that carries one is refused."""
+    model_config = {"extra": "forbid"}
+    product_code: str = Field(max_length=48)
+    #: A saved payment method, or the kind about to be registered. Either decides the price list: the order is in the
+    #: currency the merchant behind it settles.
+    payment_method_id: uuid.UUID | None = None
+    payment_method_kind: Literal["DOMESTIC_CARD", "FOREIGN_CARD", "TOSS_PAY", "NAVER_PAY"] | None = None
+    #: The currency the student was shown. A check, not a choice: it must be the one the payment method pays in.
+    currency: str | None = Field(default=None, min_length=3, max_length=3)
     #: V22 (REPORT §245 L5): the version of the purchase summary / refund article the buyer saw. Recorded as a
     #: PURCHASE_TERMS consent with the order; refused when it is not the current version (the screen is stale).
     purchase_terms_version: str | None = None
 
 
-def _plan_price(prod: ServiceProduct):
-    """The plan's one approved price.
+def _price_out(pr) -> dict:
+    return {"id": str(pr.id), "currency": pr.currency, "amount_minor": pr.amount_minor, "is_demo": pr.is_demo}
 
-    One approved price per plan (business plan §3) — no regional resolution, so the amount a student is
-    charged is provably the amount the homepage showed them.
+
+def _plan_price(prod: ServiceProduct, currency: str | None = None):
+    """The plan's one approved price in ``currency`` (the international list when none is named).
+
+    Two fixed price lists, USD and KRW; no regional resolution, no exchange rate and no fallback from one to the
+    other — a plan with no price in the currency a method pays in cannot be bought with that method.
     """
-    return next((pr for pr in prod.prices if pr.country_code is None), None) or (prod.prices[0] if prod.prices else None)
+    cur = (currency or entitlements_svc.default_currency()).upper()
+    today = utcnow().date()
+    return next((pr for pr in prod.prices if pr.country_code is None and pr.currency == cur
+                 and (pr.valid_from is None or pr.valid_from <= today) and (pr.valid_to is None or pr.valid_to >= today)), None)
+
+
+def _checkout_rail(db: Session, p: Principal, body: CheckoutIn) -> tuple[str | None, str]:
+    """``(method kind, currency)`` for a purchase. The kind decides the currency; the language of the page does not."""
+    from app.services import billing as billing_svc
+
+    kind = body.payment_method_kind
+    if body.payment_method_id is not None:
+        m = db.get(StudentPaymentMethod, body.payment_method_id)
+        if m is None or m.user_id != p.id or m.status != "ACTIVE":
+            raise HTTPException(404, "Payment method not found.")
+        kind = m.kind
+    shown = body.currency.upper() if body.currency else None
+    if kind is None:
+        return None, shown or entitlements_svc.default_currency()
+    currency = billing_svc.merchant_for_kind(kind).currency
+    if shown and shown != currency:
+        raise HTTPException(409, detail={"code": "CURRENCY_MISMATCH", "message": "This payment method pays in another currency.",
+                                         "currency": currency})
+    return kind, currency
 
 
 @router.post("/orders", tags=["services"], status_code=201)
-def checkout(body: CheckoutIn, p: Principal = Depends(require_student), db: Session = Depends(get_db)):
+def checkout(body: CheckoutIn, request: Request, p: Principal = Depends(require_student), db: Session = Depends(get_db)):
     prod = db.scalar(select(ServiceProduct).where(ServiceProduct.code == body.product_code, ServiceProduct.is_active.is_(True)))
     if not prod:
         raise HTTPException(404, "Service not found")
@@ -743,9 +783,23 @@ def checkout(body: CheckoutIn, p: Principal = Depends(require_student), db: Sess
     if body.purchase_terms_version is not None and body.purchase_terms_version != legal_cfg.PURCHASE_TERMS_VERSION:
         raise HTTPException(409, {"code": "PURCHASE_TERMS_STALE", "message": "The terms shown are out of date. Reload and try again."})
     prof = get_profile(db, p.id)
-    price = _plan_price(prod)
+    from app.api.v1 import billing as billing_api
+    from app.services import monitoring
+    from app.services.payments import demo_allowed
+
+    kind, currency = _checkout_rail(db, p, body)
+    price = _plan_price(prod, currency)
     if price is None:
-        raise HTTPException(409, "This service has no price configured for your region.")
+        raise HTTPException(409, detail={"code": "CURRENCY_MISMATCH", "message": "This service has no price in that currency.", "currency": currency})
+    plan = entitlements_svc.plan_def(prod.code)
+    if plan and plan["prices"].get(currency) != price.amount_minor:
+        # The database and the catalogue this server ships with disagree about a price. Which one is right is not a
+        # question to answer by charging somebody.
+        monitoring.record("PAYMENT_ERROR", "payments.catalog", "service price differs from the plan catalogue",
+                          detail={"product": prod.code, "currency": currency})
+        raise HTTPException(503, detail={"code": "PAYMENT_UNAVAILABLE", "currency": currency,
+                                         "message": "Payment is not available yet. You have not been charged."})
+    billing_api.lock_purchases(db, p.id)
     # V29 (brief §18): a student who already holds a plan cannot be charged for another one by this route. Buying the
     # same plan twice is refused, and an upgrade has no approved price rule — charging the list price or the difference
     # would both be a commercial decision taken in code. The UI offers a conversation with the team instead.
@@ -771,7 +825,8 @@ def checkout(body: CheckoutIn, p: Principal = Depends(require_student), db: Sess
     if settings.payment_provider == "toss":
         from app.services import billing as billing_svc
 
-        if not billing_svc.available_kinds(currency=price.currency):
+        payable = billing_svc.availability(kind, currency=price.currency).available if kind else bool(billing_svc.available_kinds(currency=price.currency))
+        if not payable:
             reasons = {k: billing_svc.availability(k, currency=price.currency).reason for k in billing_svc.METHOD_KINDS}
             audit(db, action="order.payment_unavailable", entity_type="service_product", entity_id=prod.id, actor=p,
                   subject_user_id=p.id, detail={"currency": price.currency, "reasons": reasons})
@@ -781,7 +836,26 @@ def checkout(body: CheckoutIn, p: Principal = Depends(require_student), db: Sess
                 "currency": price.currency,
                 "message": "Payment is not available yet. You have not been charged.",
             })
-    plan = entitlements_svc.plan_def(prod.code)
+    elif settings.payment_provider == "demo" and not demo_allowed(request.headers):
+        raise HTTPException(503, detail={"code": "PAYMENT_UNAVAILABLE", "currency": price.currency,
+                                         "message": "Payment is not available yet. You have not been charged."})
+    if settings.payment_provider == "toss":
+        # At most one open plan order per student. The same choice again (a reload, a second tab, coming back) is the
+        # same order; a different choice closes the earlier one, so no forgotten tab can pay for it later.
+        reuse = None
+        for other in billing_api.settle_other_plan_orders(db, p.id):
+            same = (other.product_id == prod.id and other.currency == price.currency and other.amount_minor == price.amount_minor
+                    and other.catalog_version == entitlements_svc.catalog_version()
+                    and other.purchase_terms_version == (body.purchase_terms_version or legal_cfg.PURCHASE_TERMS_VERSION))
+            if same and reuse is None:
+                reuse = other
+            else:
+                billing_api.cancel_unpaid(db, other, actor=p, reason="superseded")
+        if reuse is not None:
+            if reuse.payment_state != "BILLING_AUTH_PENDING":
+                billing_api.settle_initial_state(db, reuse)
+            db.commit()
+            return _order_created(reuse, prod, provider="toss", redirect_url=None, assignment=None)
     order = Order(user_id=p.id, product_id=prod.id, price_id=price.id, currency=price.currency, amount_minor=price.amount_minor,
                   kind="PLAN", catalog_version=entitlements_svc.catalog_version(),
                   plan_snapshot=entitlements_svc.snapshot(plan, amount_minor=price.amount_minor, currency=price.currency) if plan else None,
@@ -795,7 +869,8 @@ def checkout(body: CheckoutIn, p: Principal = Depends(require_student), db: Sess
                              scope_org_id=None, locale=p.user.locale, document_version=body.purchase_terms_version, source="CHECKOUT",
                              ip_hash=hashlib.sha256((p.ip or "unknown").encode()).hexdigest()[:32], user_agent=None))
     track(db, "service_checkout_started", user_id=p.id, properties={"product": prod.code, "purchase_terms_version": body.purchase_terms_version})
-    track(db, "checkout_started", user_id=p.id, properties={"plan": prod.code, "catalog_version": order.catalog_version})
+    track(db, "checkout_started", user_id=p.id, properties={"plan": prod.code, "catalog_version": order.catalog_version,
+                                                            "currency": order.currency, "amount_minor": order.amount_minor, "method": kind})
     try:
         session = get_provider().create_checkout(order_id=str(order.id), amount_minor=price.amount_minor,
                                                  currency=price.currency, description=prod.name_en)
@@ -815,13 +890,15 @@ def checkout(body: CheckoutIn, p: Principal = Depends(require_student), db: Sess
     # The amount and currency are the **server's**: the browser displays them and the pay endpoint refuses a
     # confirmation that does not echo exactly these numbers.
     if session.provider == "toss":
-        from app.api.v1 import billing as billing_api
-
         billing_api.settle_initial_state(db, order)
         db.commit()
+    return _order_created(order, prod, provider=session.provider, redirect_url=session.redirect_url, assignment=assignment)
+
+
+def _order_created(order: Order, prod: ServiceProduct, *, provider: str, redirect_url: str | None, assignment: dict | None) -> dict:
     return {"order_id": str(order.id), "status": order.status.value, "payment_state": order.payment_state,
-            "provider": session.provider, "redirect_url": session.redirect_url,
-            "is_demo_payment": session.provider == "demo", "assignment": assignment,
+            "provider": provider, "redirect_url": redirect_url,
+            "is_demo_payment": provider == "demo", "assignment": assignment,
             "amount_minor": order.amount_minor, "currency": order.currency,
             "product_code": prod.code, "product_name": prod.name_en, "one_time": True}
 
@@ -840,7 +917,8 @@ def activate_paid_order(db: Session, order: Order, prod: ServiceProduct, prof: S
         addons_svc.activate(db, order)
         return None
     track(db, "service_purchased", user_id=user.id, properties={"product": prod.code, "provider": provider})
-    track(db, "plan_purchased", user_id=user.id, properties={"plan": prod.code, "catalog_version": order.catalog_version, "kind": order.kind})
+    track(db, "plan_purchased", user_id=user.id, properties={"plan": prod.code, "catalog_version": order.catalog_version, "kind": order.kind,
+                                                           "currency": order.currency, "amount_minor": order.amount_minor})
     # V29: the service instance this order buys, frozen from the order's snapshot (never the live catalogue row).
     eng = entitlements_svc.start_engagement(db, order, prod)
     from app.services import plan_operations
@@ -932,6 +1010,9 @@ def _order_payload(db: Session, order: Order, prod: ServiceProduct) -> dict:
     pay = (db.scalar(select(Payment).where(Payment.order_id == order.id, Payment.status == "PAID").order_by(Payment.created_at.desc()))
            or db.scalar(select(Payment).where(Payment.order_id == order.id).order_by(Payment.created_at.desc())))
     raw = pay.raw if pay is not None and isinstance(pay.raw, dict) else {}
+    # What the receipt says about how it was paid: kind, network, last four. Never a credential, and it survives the
+    # method being removed later — the row keeps its masked label.
+    used = db.get(StudentPaymentMethod, pay.payment_method_id) if pay is not None and pay.payment_method_id else None
     return {
         "order_id": str(order.id),
         "status": order.status.value,
@@ -945,6 +1026,8 @@ def _order_payload(db: Session, order: Order, prod: ServiceProduct) -> dict:
         "payment_state": order.payment_state,
         "one_time": True,
         "method": raw.get("method"),
+        "paid_with": {"kind": used.kind, "brand": used.card_brand, "masked_number": used.masked_number} if used else None,
+        "catalog_version": order.catalog_version,
         "receipt_url": raw.get("receiptUrl"),
         "refunded_amount_minor": order.refund_amount_minor or 0,
     }

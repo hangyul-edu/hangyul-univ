@@ -12,6 +12,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 
 import { canRefund } from '../lib/refund';
+import { orderService } from '../lib/orders';
 import { useT } from './bits';
 import { RefundModal } from './RefundModal';
 
@@ -41,7 +42,7 @@ export function StudentPayments({ studentId }: { studentId: string }) {
               return (
                 <li key={o.id} className="ops-spay__row">
                   <span className="ops-spay__main">
-                    <span className="ops-spay__top"><strong>{o.product_name}</strong><span className="hg-num">{money(o.amount_minor, o.currency)}</span></span>
+                    <span className="ops-spay__top"><strong>{orderService(t, o)}</strong><span className="hg-num">{money(o.amount_minor, o.currency)}</span></span>
                     <span className="ops-spay__meta">
                       <StatusText tone={TONE[state] ?? 'neutral'}>{t(`ops.pay.state.${state}`, { defaultValue: state })}</StatusText>
                       {o.paid_at && <span>{t('ops.pay.paidOn', { date: formatDate(o.paid_at, locale) })}</span>}

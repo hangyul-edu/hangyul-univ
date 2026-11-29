@@ -21,14 +21,14 @@ import { useApi } from '@hangyul/auth';
 import { ArrowRight, CircleAlert, CircleCheck } from '@hangyul/icons';
 import type { PaymentResult } from '@hangyul/types';
 import { Button, ButtonLink, FullPageLoader } from '@hangyul/ui';
-import { formatMoney } from '@hangyul/utils';
+import { formatDate, formatMoney } from '@hangyul/utils';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 
 import { PaymentCheckout } from '../components/PaymentCheckout';
 import { appReturn, clearAppReturn, clearPurchaseReturn, purchaseReturnTarget } from '../lib/apphandoff';
-import { failureCode, failureKey, WINDOW_CLOSED } from '../lib/billing';
+import { failureCode, failureKey, KIND_LABEL, WINDOW_CLOSED } from '../lib/billing';
 import { tr, useT } from '../lib/i18n';
 
 /** Everything that changes the moment an order is paid. */
@@ -125,6 +125,7 @@ export function Paid({ result }: { result: PaymentResult }) {
   const name = result.kind === 'ADD_ON' ? t('v29.services.history.addOn') : tr(t, `services.${result.product_code}.name`, result.product_name);
   const back = appReturn();
   const [next] = useState(() => purchaseReturnTarget());
+  const used = result.paid_with;
   return (
     <div className="st-page sv16-return">
       <div className="sv16-return__mark" aria-hidden><CircleCheck /></div>
@@ -132,8 +133,14 @@ export function Paid({ result }: { result: PaymentResult }) {
       {/* The plan by name, not "your purchase": the words they chose, not a generic confirmation. */}
       <p className="sv16-return__lede">{t(result.kind === 'ADD_ON' ? 'billing.return.paidAddOn' : 'v16.pay.success.text', { name })}</p>
       <dl className="sv16-return__facts">
+        <div><dt>{t('v22.checkout.plan')}</dt><dd>{name}</dd></div>
         <div><dt>{t('v16.pay.amount')}</dt><dd className="hg-num">{formatMoney(result.amount_minor, result.currency, locale, { minor: true, gap: true })}</dd></div>
         <div><dt>{t('billing.return.type')}</dt><dd>{t('billing.oneTime')}</dd></div>
+        {used && (
+          <div><dt>{t('v16.pay.method')}</dt>
+            <dd className="hg-num">{used.masked_number ? [used.brand, used.masked_number].filter(Boolean).join(' ') : t(KIND_LABEL[used.kind])}</dd></div>
+        )}
+        {result.paid_at && <div><dt>{t('v34.pay.date')}</dt><dd className="hg-num">{formatDate(result.paid_at, locale)}</dd></div>}
         <div><dt>{t('v16.pay.orderNo')}</dt><dd className="hg-num sv16-return__ref">{`HG-${result.order_id.replace(/-/g, '').slice(0, 8).toUpperCase()}`}</dd></div>
       </dl>
       {/* One action, and it goes to the work. Unless the student came from the native app, in which case

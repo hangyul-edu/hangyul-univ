@@ -32,7 +32,7 @@ How the four web apps and three native apps are built. Read this before adding a
 ## Rules
 
 1. **No hard-coded UI strings.** Every visible string goes through `t()`. Each app owns one namespace (`marketing`, `student`, `agency`, `university`, `mobile`); shared vocabulary (statuses, degrees, document categories, match reasons, actions) is in `common`. Add English and Korean for every key; other locales fall back to English and are filled by the translation pipeline.
-2. **Locale-aware formatting only**: `formatDate(x, locale)`, `formatMoney(x, currency, locale)` — pass the record's own currency (plans are USD since V17, tuition and Korean fees are KRW; never hard-code one), `countryName(code, locale)`. Never `toLocaleString()` without the active locale.
+2. **Locale-aware formatting only**: `formatDate(x, locale)`, `formatMoney(x, currency, locale)` — pass the record's own currency (plans are sold from a USD and a KRW list — `planPrice(plan, currency)`; tuition and Korean fees are KRW; never hard-code one, never concatenate a symbol), `countryName(code, locale)`. Never `toLocaleString()` without the active locale.
 3. **RTL-safe CSS**: use logical properties (`margin-inline-start`, `inset-inline-end`, `padding-inline`, `text-align: start`). Directional icons get `className="hg-flip-rtl"`.
 4. **Every data screen handles** loading (skeleton), error (`ErrorState` with retry), empty (`EmptyState` with a next action), partial data, and permission denied (API 403/404 → `ErrorState` shows the right message). `QueryState` does this for you.
 5. **Honesty rules**: never show invented statistics as fact. Since V12 a **public** surface never renders a value it cannot verify (no cost, deadline, requirement or match on the marketing site, labelled or not); seeded figures appear only on authenticated surfaces, and there are no "Sample data" badges in product chrome. Never write "guaranteed admission"; use the matching groups (적합도 높음 · 요건 충족 · 주의할 점 있음 · 아직 지원 불가 · 성적 필요 — ADMISSIONS.md), readiness and eligibility. Show a guarantee only when the API returns `guarantee` (backed by a partner contract), with its terms.
@@ -75,7 +75,8 @@ their route component and load with its chunk); student `app.css`; agency and un
   heights. Pills (999 px) are for chips, selectors and stage markers only — never for an action. Native `Button` reads the same
   values.
 - **Four roles only.** PRIMARY = tangerine fill, white label and icon in every state, one per decision area. SECONDARY = the
-  warm-neutral filled surface `--hg-control-secondary-bg` with ink text (on photographs: translucent dark + white hairline).
+  white surface `--hg-control-secondary-bg` with ink text and a visible edge (`--hg-control-secondary-border`; `border: 0` on it makes
+  the button a word on a page — the marketing plan CTAs did) (on photographs: translucent dark + white hairline).
   TERTIARY = text with a directional mark (`.kn-textlink`). DISCLOSURE = native `<details>` whose summary looks like a control.
 - **Arrows.** → in-product forward, ↗ (`ArrowUpRight`) external official destination, ← back, chevrons only for disclosure.
 - **University photographs** go through `UniversityPhoto` (`<picture>`, WebP first, `srcset`, per-asset focal point as
@@ -239,6 +240,19 @@ styles, the console surface). Page CSS composes these; it does not restate colou
 - **Performance.** Start the first route's chunk while i18n boots (Marketing `main.tsx`); the first row of photo cards
   loads eagerly at high priority, everything below lazily; skeletons hold final geometry (a loading meta line is one
   line if the final line is one). Gate: `scripts/qa/launch-final/vitals.mjs` (LCP element, CLS, scripted interactions).
+
+## Payment and document rules (2026-11-29)
+
+- **The price follows the payment method.** Show a plan price only through `planPrice` / the server's `prices`; the order
+  summary, the button, the consent sentence and the notes must change currency together. If the order the server priced
+  is not the figure on screen, nothing is paid (`AMOUNT_MISMATCH`).
+- **Two presses, never one button that means both**: adding a payment method ("결제수단 추가") and paying ("₩469,000 결제하기").
+- **With a plan owned, no price and no buy button on another plan** until an upgrade rule exists: "팀에 업그레이드 문의하기" opens a
+  message already addressed to the question (`/messages?compose=upgrade:premium`, `?compose=addon`).
+- **The demo-provider button is drawn only on a private host** (`onPrivateHost`), whatever the server reports.
+- **Documents:** every row says its state in words with a semantic icon; attention states carry colour and weight, complete
+  states are quiet. The action on a document that needs correction is the primary button.
+- On wide screens a message list opens its newest conversation; an empty "pick one" pane is not a starting state.
 
 ## Design Preview mode
 

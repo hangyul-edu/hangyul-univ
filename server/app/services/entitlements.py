@@ -71,6 +71,11 @@ def catalog_version() -> str:
     return manifest()["catalog"]["version"]
 
 
+def default_currency() -> str:
+    """The price list used when no payment rail has been named (the international one)."""
+    return manifest()["default_currency"]
+
+
 def plan_defs() -> list[dict]:
     return sorted(manifest()["plans"], key=lambda p: p["sort_order"])
 

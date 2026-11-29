@@ -1,13 +1,13 @@
 import { localName } from '@hangyul/i18n';
-import { FileUp, Minus, MoreHorizontal, PenLine, Plus, Upload } from '@hangyul/icons';
+import { AlertCircle, AlertTriangle, CalendarClock, CheckCircle2, CircleDashed, Clock3, FileUp, ListTree, Minus, MoreHorizontal, PenLine, Plus, Upload } from '@hangyul/icons';
 import type { DossierRow } from '@hangyul/types';
-import { Button, Drawer, Field, Popover, Progress, Select, StatusText } from '@hangyul/ui';
+import { Button, Drawer, Field, Popover, Progress, Select } from '@hangyul/ui';
 import { cx, type Tone } from '@hangyul/utils';
-import { useId, useState, type ReactNode } from 'react';
+import { useId, useState, type ComponentType, type ReactNode } from 'react';
 
 import { rowAction, summaryText, type RowAction } from '../../lib/dossier';
 import {
-  ADD_TYPES, canHide, canRemove, groupSummary, WRITTEN, type AddType, type DocGroup, type DocGroupId, type DocItem, type GroupTone, type ItemStatus, type Layout,
+  ADD_TYPES, canHide, canRemove, WRITTEN, type AddType, type DocGroup, type DocGroupId, type DocItem, type GroupCounts, type GroupTone, type ItemStatus, type Layout,
 } from '../../lib/docGroups';
 import { FindingLine, useDT } from './DossierParts';
 
@@ -19,67 +19,122 @@ import { FindingLine, useDT } from './DossierParts';
 
 const STATUS_TONE: Record<ItemStatus, Tone> = { missing: 'warning', fix: 'danger', expired: 'warning', action: 'warning', review: 'info', uploaded: 'info', verified: 'success' };
 const SEC_ID = (id: string) => `dg-${id}`;
+/** Status is icon + words + semantic colour — never a dot alone. */
+const STATUS_ICON: Record<ItemStatus, ComponentType<{ 'aria-hidden'?: boolean }>> = {
+  fix: AlertCircle, missing: CircleDashed, expired: AlertTriangle, action: AlertTriangle, review: Clock3, uploaded: Clock3, verified: CheckCircle2,
+};
+const ATTENTION: ItemStatus[] = ['fix', 'missing', 'expired', 'action'];
 
 export function useGroupName() {
   const { t } = useDT();
   return (id: DocGroupId | 'requests') => t(`dossier:groups.name.${id}`);
 }
 
-// ------------------------------------------------------------------ navigator (desktop) + compact progress (phone)
-export function DocNavigator({ layout, requests, current, opened, onGo, onOpenGroup, onHideGroup, onAdd }: {
+// ------------------------------------------------------------------ navigator (desktop) + compact header (phone)
+/**
+ * Final release pass — the navigator is a map of where the missing work is, not a list of names. Every category shows
+ * its own state on the right: a red "수정 N" when something must be corrected, an amber count of what is still missing,
+ * a green check when the category is complete, otherwise how far it is (2/3). The section in view carries the
+ * restrained orange "you are here" state (`aria-current`). The same rows are the phone's category sheet.
+ */
+function NavState({ c }: { c: GroupCounts }) {
+  const { t } = useDT();
+  const todo = c.missing + c.action + c.expired;
+  if (c.fix) return <span className="dg-navst dg-navst--danger"><AlertCircle aria-hidden />{t('dossier:groups.summary.fix', { count: c.fix })}</span>;
+  if (todo) return <span className="dg-navst dg-navst--warning">{t('dossier:groups.summary.missing', { count: todo })}</span>;
+  if (c.required && c.done >= c.required && !c.review) return <span className="dg-navst dg-navst--success"><CheckCircle2 aria-hidden /><span className="hg-sr-only">{t('dossier:groups.summary.allDone')}</span></span>;
+  if (c.review) return <span className="dg-navst dg-navst--info">{t('dossier:groups.summary.review', { count: c.review })}</span>;
+  return c.required ? <span className="dg-navst">{c.done}/{c.required}</span> : null;
+}
+
+function NavRows({ layout, requests, current, opened, onGo, onOpenGroup, onHideGroup }: {
   layout: Layout; requests: number; current: string | null; opened: Set<DocGroupId>;
-  onGo: (id: string) => void; onOpenGroup: (id: DocGroupId) => void; onHideGroup: (g: DocGroup) => void; onAdd: () => void;
+  onGo: (id: string) => void; onOpenGroup: (id: DocGroupId) => void; onHideGroup: (g: DocGroup) => void;
 }) {
   const { t } = useDT();
   const name = useGroupName();
+  return (
+    <ul className="dg-nav__list">
+      {requests > 0 && (
+        <li data-current={current === 'requests' || undefined} data-tone="danger">
+          <button type="button" className="dg-nav__go" aria-current={current === 'requests' ? 'location' : undefined} onClick={() => onGo('requests')}>
+            <span className="dg-nav__name">{name('requests')}</span>
+            <span className="dg-navst dg-navst--danger"><AlertCircle aria-hidden />{t('dossier:groups.summary.requests', { count: requests })}</span>
+          </button>
+        </li>
+      )}
+      {layout.groups.map((g) => (
+        <li key={g.id} data-current={current === g.id || undefined} data-tone={g.tone} data-optional={!g.required || undefined}>
+          <button type="button" className="dg-nav__go" aria-current={current === g.id ? 'location' : undefined} onClick={() => onGo(g.id)}>
+            <span className="dg-nav__name">{name(g.id)}</span>
+            <NavState c={g.counts} />
+          </button>
+          {!g.required && canHide(g) && opened.has(g.id) && <ToggleGlyph open label={t('dossier:groups.hide', { name: name(g.id) })} onClick={() => onHideGroup(g)} />}
+        </li>
+      ))}
+      {layout.addable.map((a) => (
+        <li key={a.id} className="dg-nav__addable">
+          <button type="button" className="dg-nav__go" onClick={() => onOpenGroup(a.id)}><span className="dg-nav__name">{name(a.id)}</span></button>
+          <ToggleGlyph open={false} label={t('dossier:groups.add', { name: name(a.id) })} onClick={() => onOpenGroup(a.id)} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** "해야 할 일 3" first, completion second: the missing work matters more than the percentage. */
+function Overview({ layout, todo }: { layout: Layout; todo: number }) {
+  const { t } = useDT();
   const p = layout.progress;
   return (
+    <div className="dg-ov">
+      <p className="dg-ov__todo" data-zero={todo === 0 || undefined}>
+        {todo > 0 ? <><span>{t('dossier:view.todo')}</span> <strong>{todo}</strong></> : <><CheckCircle2 aria-hidden /> <span>{t('dossier:view.empty.todo')}</span></>}
+      </p>
+      <Progress value={p.pct} size="sm" label={t('dossier:groups.progress', { pct: p.pct })} />
+      <p className="dg-ov__line">{t('dossier:groups.progress', { pct: p.pct })} · {t('dossier:groups.progressLine', { done: p.done, total: p.total })}</p>
+    </div>
+  );
+}
+
+export function DocNavigator({ layout, requests, todo, current, opened, onGo, onOpenGroup, onHideGroup, onAdd }: {
+  layout: Layout; requests: number; todo: number; current: string | null; opened: Set<DocGroupId>;
+  onGo: (id: string) => void; onOpenGroup: (id: DocGroupId) => void; onHideGroup: (g: DocGroup) => void; onAdd: () => void;
+}) {
+  const { t } = useDT();
+  return (
     <nav className="dg-nav" aria-label={t('dossier:groups.nav.label')}>
-      <div className="dg-nav__meter">
-        <div className="dg-nav__pct">{t('dossier:groups.progress', { pct: p.pct })}</div>
-        <Progress value={p.pct} size="sm" label={t('dossier:groups.progress', { pct: p.pct })} />
-        <p className="dg-nav__line">{t('dossier:groups.progressLine', { done: p.done, total: p.total })}</p>
-      </div>
-      <ul className="dg-nav__list">
-        {requests > 0 && (
-          <li data-current={current === 'requests' || undefined}>
-            <button type="button" className="dg-nav__go" onClick={() => onGo('requests')}>{name('requests')}</button>
-            <span className="dg-nav__count">{requests}</span>
-          </li>
-        )}
-        {layout.groups.map((g) => (
-          <li key={g.id} data-current={current === g.id || undefined} data-optional={!g.required || undefined}>
-            <button type="button" className="dg-nav__go" onClick={() => onGo(g.id)} aria-label={t('dossier:groups.goTo', { name: name(g.id) })}>
-              <span className="dg-dot" data-tone={g.tone} aria-hidden />{name(g.id)}
-            </button>
-            {g.required ? <span className="dg-nav__req">{t('dossier:groups.required')}</span>
-              : canHide(g) && opened.has(g.id) ? <ToggleGlyph open label={t('dossier:groups.hide', { name: name(g.id) })} onClick={() => onHideGroup(g)} /> : null}
-          </li>
-        ))}
-        {layout.addable.map((a) => (
-          <li key={a.id} className="dg-nav__addable">
-            <button type="button" className="dg-nav__go" onClick={() => onOpenGroup(a.id)}>{name(a.id)}</button>
-            <ToggleGlyph open={false} label={t('dossier:groups.add', { name: name(a.id) })} onClick={() => onOpenGroup(a.id)} />
-          </li>
-        ))}
-      </ul>
-      <Button size="sm" block icon={<Plus />} onClick={onAdd}>{t('dossier:groups.addButton')}</Button>
+      <Overview layout={layout} todo={todo} />
+      <NavRows layout={layout} requests={requests} current={current} opened={opened} onGo={onGo} onOpenGroup={onOpenGroup} onHideGroup={onHideGroup} />
+      <Button size="sm" variant="ghost" block icon={<Plus />} onClick={onAdd}>{t('dossier:groups.addButton')}</Button>
     </nav>
   );
 }
 
-/** The phone/tablet replacement for the navigator: one progress line and the add button. */
-export function DocProgressBar({ layout, onAdd }: { layout: Layout; onAdd: () => void }) {
+/**
+ * The phone/tablet header: what is left to do, completion, and one tap to a category sheet (the same rows as the
+ * desktop navigator, with their problem markers) — the problem document is one or two taps away.
+ */
+export function DocProgressBar({ layout, todo, requests, current, opened, onGo, onOpenGroup, onHideGroup, onAdd }: {
+  layout: Layout; todo: number; requests: number; current: string | null; opened: Set<DocGroupId>;
+  onGo: (id: string) => void; onOpenGroup: (id: DocGroupId) => void; onHideGroup: (g: DocGroup) => void; onAdd: () => void;
+}) {
   const { t } = useDT();
-  const p = layout.progress;
+  const [sheet, setSheet] = useState(false);
+  const close = (fn: () => void) => () => { setSheet(false); fn(); };
   return (
     <div className="dg-mob">
-      <div className="dg-mob__text">
-        <strong>{t('dossier:groups.progress', { pct: p.pct })}</strong>
-        <span>{t('dossier:groups.progressLine', { done: p.done, total: p.total })}</span>
+      <Overview layout={layout} todo={todo} />
+      <div className="dg-mob__acts">
+        <Button size="sm" variant="secondary" icon={<ListTree />} onClick={() => setSheet(true)} aria-haspopup="dialog">{t('dossier:groups.nav.label')}</Button>
+        <Button size="sm" variant="ghost" icon={<Plus />} onClick={onAdd}>{t('dossier:groups.addButton')}</Button>
       </div>
-      <Progress value={p.pct} size="sm" label={t('dossier:groups.progress', { pct: p.pct })} />
-      <Button size="sm" icon={<Plus />} onClick={onAdd}>{t('dossier:groups.addButton')}</Button>
+      <Drawer open={sheet} onClose={() => setSheet(false)} title={t('dossier:groups.nav.label')}>
+        <nav className="dg-nav dg-nav--sheet" aria-label={t('dossier:groups.nav.label')}>
+          <NavRows layout={layout} requests={requests} current={current} opened={opened}
+            onGo={(id) => close(() => onGo(id))()} onOpenGroup={(id) => close(() => onOpenGroup(id))()} onHideGroup={onHideGroup} />
+        </nav>
+      </Drawer>
     </div>
   );
 }
@@ -93,21 +148,49 @@ function ToggleGlyph({ open, label, onClick }: { open: boolean; label: string; o
 }
 
 // ------------------------------------------------------------------ one section
+/**
+ * A category header must never look like a document: bigger, bolder type on a warm-white band with one orange
+ * structural accent, more space above it, and a summary that leads with the exceptions ("수정 필요 1" as a red
+ * label) before the quiet totals ("필수 3 · 완료 2"). The rows sit inside it on white, indented.
+ */
+export function GroupSummary({ c }: { c: GroupCounts }) {
+  const { t } = useDT();
+  const flags: { tone: Tone; text: string }[] = [];
+  if (c.fix) flags.push({ tone: 'danger', text: t('dossier:groups.summary.fix', { count: c.fix }) });
+  if (c.expired) flags.push({ tone: 'warning', text: t('dossier:groups.summary.expired', { count: c.expired }) });
+  if (c.missing) flags.push({ tone: 'warning', text: t('dossier:groups.summary.missing', { count: c.missing }) });
+  if (c.action) flags.push({ tone: 'warning', text: t('dossier:groups.summary.action', { count: c.action }) });
+  if (c.review) flags.push({ tone: 'info', text: t('dossier:groups.summary.review', { count: c.review }) });
+  const quiet: string[] = [];
+  if (c.required) quiet.push(t('dossier:groups.summary.required', { count: c.required }));
+  if (c.optional) quiet.push(t('dossier:groups.summary.optional', { count: c.optional }));
+  const allDone = c.required > 0 && c.done >= c.required && flags.length === 0;
+  if (!allDone && c.done) quiet.push(t('dossier:groups.summary.done', { count: c.done }));
+  if (!flags.length && !quiet.length) return <>{t('dossier:groups.emptyGroup')}</>;
+  return (
+    <>
+      {flags.map((f) => <span key={f.text} className={cx('dg-flag', `dg-flag--${f.tone}`)}>{f.tone === 'danger' && <AlertCircle aria-hidden />}{f.text}</span>)}
+      {quiet.length > 0 && <span className="dg-sec__totals">{quiet.join(' · ')}</span>}
+      {allDone && <span className="dg-sec__done"><CheckCircle2 aria-hidden />{t('dossier:groups.summary.allDone')}</span>}
+    </>
+  );
+}
+
 export function DocSection({ id, title, required, summary, tone, expanded, onToggle, onHide, children, footer }: {
-  id: string; title: string; required: boolean | null; summary: string; tone: GroupTone; expanded: boolean; onToggle: () => void;
+  id: string; title: string; required: boolean | null; summary: ReactNode; tone: GroupTone; expanded: boolean; onToggle: () => void;
   /** `−` that removes an empty optional section from the page (shown only when allowed). */ onHide?: () => void;
   children: ReactNode; footer?: ReactNode;
 }) {
   const { t } = useDT();
   const body = useId();
   return (
-    <section className="dg-sec" id={SEC_ID(id)} aria-labelledby={`${SEC_ID(id)}-t`} data-expanded={expanded || undefined}>
+    <section className="dg-sec" id={SEC_ID(id)} aria-labelledby={`${SEC_ID(id)}-t`} data-expanded={expanded || undefined} data-tone={tone}>
       <div className="dg-sec__head" onClick={(e) => { if (!(e.target as HTMLElement).closest('button,a')) onToggle(); }}>
         <div className="dg-sec__titles">
           <h2 className="dg-sec__title" id={`${SEC_ID(id)}-t`}>{title}</h2>
-          {required !== null && <span className={cx('dg-chip', required && 'dg-chip--req')}>{required ? t('dossier:groups.required') : t('dossier:groups.optional')}</span>}
+          {required === false && <span className="dg-chip">{t('dossier:groups.optional')}</span>}
         </div>
-        <p className="dg-sec__sum"><span className="dg-dot" data-tone={tone} aria-hidden />{summary}</p>
+        <p className="dg-sec__sum">{summary}</p>
         <div className="dg-sec__ctl">
           {onHide && <Button size="sm" variant="ghost" onClick={onHide} aria-label={t('dossier:groups.hide', { name: title })}>{t('dossier:groups.hideShort')}</Button>}
           <button type="button" className="dg-glyph dg-glyph--lg" data-open={expanded || undefined} aria-expanded={expanded} aria-controls={body}
@@ -132,7 +215,7 @@ export function GroupSection({ g, expanded, onToggle, onHide, children, footer, 
   const { t } = useDT();
   const name = useGroupName();
   return (
-    <DocSection id={g.id} title={name(g.id)} required={g.required} summary={groupSummary(t, g.counts) || t('dossier:groups.emptyGroup')} tone={g.tone}
+    <DocSection id={g.id} title={name(g.id)} required={g.required} summary={<GroupSummary c={g.counts} />} tone={g.tone}
       expanded={expanded} onToggle={onToggle} onHide={onHide} footer={footer}>
       {g.items.length ? <ul className="dg-items">{children}</ul> : (
         <div className="dg-quick">
@@ -179,10 +262,10 @@ export function DocItemRow({ item, lead, focused, onAction }: {
     else if (legal.status === 'COMPLETED') attrs.push(t('dossier:item.legalized'));
   } else if (uses.some((u) => u.status === 'NEEDS_LEGALIZATION')) attrs.push(t('dossier:item.apostille'));
 
+  // Secondary detail (tertiary line): version and expiry. The deadline has its own place beside the status.
   const meta: string[] = [];
   if (doc) meta.push(t('dossier:item.version', { n: doc.current_version }));
   if (doc?.expires_on) meta.push(t('dossier:item.expires', { date: fmt(doc.expires_on) }));
-  if (item.deadline) meta.push(t('dossier:item.deadline', { date: fmt(item.deadline) }));
 
   const where = item.source === 'requirement'
     ? t('dossier:item.neededBy', { list: item.universities.map((u) => { const n = localName({ name_en: u.name, name_ko: u.name_ko }); return u.count > 1 ? `${n} (${u.count})` : n; }).join(' · ') })
@@ -201,29 +284,36 @@ export function DocItemRow({ item, lead, focused, onAction }: {
   const primaryLabel = action === 'write' ? (row?.essay ? t('action.write') : t('dossier:item.write'))
     : action === 'view' ? t('dossier:item.view') : t(`action.${action}`);
   const showPrimary = action !== 'view' || !!doc || !!row?.essay;
+  // "Do I need to act?" — an unfinished required item (or one with a file) that waits for the student.
+  const attention = !item.done && ATTENTION.includes(item.status) && (item.required || !!row);
+  const Icon = STATUS_ICON[item.status];
 
   return (
-    <li className="dg-item" data-status={item.status} data-done={item.done || undefined} data-focus={focused ? 'true' : undefined}>
+    <li className="dg-item" data-status={item.status} data-done={item.done || undefined} data-attention={attention || undefined}
+      data-tone={item.done ? 'success' : tone} data-focus={focused ? 'true' : undefined}>
       <div className="dg-item__main">
         <div className="dg-item__name">
-          <span className="dg-item__title">{name}</span>
-          <span className={cx('dg-chip', 'dg-chip--sm', item.required && 'dg-chip--req')}>{item.required ? t('dossier:groups.required') : t('dossier:groups.optional')}</span>
+          <h3 className="dg-item__title">{name}</h3>
+          <span className={cx('dg-req', item.required && 'dg-req--on')}>{item.required ? t('dossier:groups.required') : t('dossier:groups.optional')}</span>
         </div>
-        <div className="dg-item__meta">
-          <StatusText tone={tone} hollow={!doc && !row?.essay}>{t(`dossier:item.status.${statusKey}`)}</StatusText>
-          {meta.map((m) => <span key={m}>{m}</span>)}
+        <div className="dg-item__state">
+          <span className={cx('dg-st', `dg-st--${item.done ? 'success' : tone}`)}><Icon aria-hidden />{t(`dossier:item.status.${statusKey}`)}</span>
+          {item.deadline && <span className="dg-item__due"><CalendarClock aria-hidden />{t('dossier:item.deadline', { date: fmt(item.deadline) })}</span>}
         </div>
-        {attrs.length > 0 && <div className="dg-item__attrs">{attrs.map((a) => <span key={a} className="dg-attr">{a}</span>)}</div>}
         {note && (
-          <p className="dg-item__note"><span className="dg-item__noteLabel">{t('dossier:item.reviewNote')}</span> <span data-user-content>{`⁨${note}⁩`}</span></p>
+          <div className="dg-item__note" role="note">
+            <p className="dg-item__noteLabel">{t('dossier:item.reviewNote')}</p>
+            <p data-user-content>{`\u2068${note}\u2069`}</p>
+          </div>
         )}
         {!note && finding && <FindingLine f={finding} />}
         {explain && <p className="dg-item__explain">{explain}</p>}
-        <p className="dg-item__where">{[where, reused].filter(Boolean).join(' · ')}</p>
+        {attrs.length > 0 && <div className="dg-item__attrs">{attrs.map((a) => <span key={a} className="dg-attr">{a}</span>)}</div>}
+        <p className="dg-item__where">{[where, reused, ...meta].filter(Boolean).join(' · ')}</p>
       </div>
       <div className="dg-item__act">
         {showPrimary && (
-          <Button size="sm" variant={action === 'view' ? 'ghost' : lead ? 'primary' : 'secondary'}
+          <Button size="sm" variant={action === 'view' ? 'ghost' : lead || action === 'fix' ? 'primary' : 'secondary'}
             icon={action === 'write' ? <PenLine /> : action === 'upload' ? <Upload /> : action === 'uploadNewer' || action === 'fix' ? <FileUp /> : undefined}
             onClick={() => onAction(item, action)}>{primaryLabel}</Button>
         )}

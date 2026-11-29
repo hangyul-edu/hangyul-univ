@@ -29,21 +29,21 @@ const BASE = PROD
   ? { marketing: 'https://univ.talkhangyul.com', student: 'https://app.univ.talkhangyul.com', agency: 'https://admin.univ.talkhangyul.com', university: 'https://partner.univ.talkhangyul.com' }
   : { student: `http://127.0.0.1:${4101 + off}`, agency: `http://127.0.0.1:${4102 + off}`, university: `http://127.0.0.1:${4103 + off}`, marketing: `http://127.0.0.1:${4100 + off}` };
 export const SCREENS = {
-  marketing: [['home', '/'], ['directory', '/universities'], ['university', '/universities/pusan-national-university']],
+  marketing: [['home', '/'], ['pricing', '/#pricing'], ['directory', '/universities'], ['university', '/universities/pusan-national-university']],
   student: [
     ['home', '/'], ['match', '/match'], ['explore', '/explore'], ['saved', '/explore?tab=saved'],
     ['university', '/universities/pusan-national-university'], ['applications', '/applications'],
     ['application', '/applications/d96eabba-e018-4807-9de8-ea89c5aa8d56'], ['documents', '/documents'],
     ['messages', '/messages'], ['thread', '/messages/0b312dca-149b-40e0-94f7-f67e002cca7d'], ['more', '/more'],
-    ['profile', '/profile'], ['compare', '/compare'],
+    ['profile', '/profile'], ['compare', '/compare'], ['services', '/services'], ['visa', '/visa'], ['tasks', '/tasks'], ['settings', '/settings'], ['notifications', '/notifications'], ['essay', '/essays/b180b72a-e7b9-4ac3-a91a-6df3eac7bf35'],
   ],
   agency: [
     ['today', '/'], ['students', '/students'], ['case', '/students/5e2ed4ec-c7a0-4c60-b0da-4905983e030e?tab=application'],
-    ['review', '/review?mode=documents'], ['messages', '/messages/84a80fb9-97f6-4d60-b78f-1e13baf3021a'],
+    ['review', '/review?mode=documents'], ['payments', '/payments'], ['tasks', '/tasks'], ['performance', '/performance'], ['messages', '/messages/84a80fb9-97f6-4d60-b78f-1e13baf3021a'],
   ],
   university: [
     ['home', '/'], ['applicants', '/applicants'], ['applicant', '/applications/8a3d287f-9d03-4198-8e72-7bfa14a2a3a8'],
-    ['analytics', '/analytics'],
+    ['analytics', '/analytics'], ['messages', '/messages'], ['programs', '/programs'],
   ],
 };
 

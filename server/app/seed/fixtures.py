@@ -450,7 +450,7 @@ def seed_students(db: Session, unis, agencies, counselors, uni_orgs, sources, st
             # plan-scope behaviour is never exercised by the data it ships with.
             plan_code = "PREMIUM" if is_main else rng.choices(["BASIC", "ALL_IN_ONE", "PREMIUM"], weights=[28, 55, 17])[0]
             prod = db.query(ServiceProduct).filter_by(code=plan_code).one()
-            price = next(p for p in prod.prices if p.country_code is None)
+            price = next(p for p in prod.prices if p.country_code is None and p.currency == "USD")
             order = Order(user_id=u.id, product_id=prod.id, price_id=price.id, currency=price.currency, amount_minor=price.amount_minor, status=OrderStatus.PAID,
                           paid_at=created, created_at=created)
             db.add(order)

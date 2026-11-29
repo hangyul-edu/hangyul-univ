@@ -22,7 +22,7 @@
  * once here, deliberately.
  */
 import { i18next, loadNamespaces } from '@hangyul/i18n';
-import { PLANS, PLAN_PRESENTATION, planPresentationByCode, planText } from '@hangyul/types';
+import { displayCurrencyFor, PLANS, PLAN_PRESENTATION, planPresentationByCode, planText } from '@hangyul/types';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 /**
@@ -31,7 +31,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
  */
 const APPROVED = {
   BASIC: {
-    amount_minor: 17_900,
+    prices: { USD: 17_900, KRW: 239_000 },
     ko: {
       description: "유학 방향을 정하고, 나에게 맞는 대학부터 고르고 싶은 학생",
       benefits: [
@@ -54,7 +54,7 @@ const APPROVED = {
     },
   },
   ALL_IN_ONE: {
-    amount_minor: 34_900,
+    prices: { USD: 34_900, KRW: 469_000 },
     ko: {
       description: "대학 지원과 입학 서류 준비까지 함께 받고 싶은 학생",
       benefits: [
@@ -77,7 +77,7 @@ const APPROVED = {
     },
   },
   PREMIUM: {
-    amount_minor: 59_900,
+    prices: { USD: 59_900, KRW: 799_000 },
     ko: {
       description: "지원부터 비자, 입국 준비, 한국 초기 정착까지 함께하고 싶은 학생",
       benefits: [
@@ -113,8 +113,9 @@ beforeAll(async () => {
 describe('the canonical plan presentation', () => {
   it('is the three plans, at the approved prices, with one recommended', () => {
     expect(PLAN_PRESENTATION.map((p) => p.code)).toEqual([...codes]);
-    expect(PLAN_PRESENTATION.map((p) => p.amount_minor)).toEqual(codes.map((c) => APPROVED[c].amount_minor));
-    expect(new Set(PLAN_PRESENTATION.map((p) => p.currency))).toEqual(new Set(['USD']));
+    expect(PLAN_PRESENTATION.map((p) => p.prices)).toEqual(codes.map((c) => APPROVED[c].prices));
+    expect(displayCurrencyFor('ko')).toBe('KRW');
+    for (const l of ['en', 'vi', 'ja', 'zh-Hans', undefined]) expect(displayCurrencyFor(l)).toBe('USD');
     expect(PLAN_PRESENTATION.filter((p) => p.recommended).map((p) => p.code)).toEqual(['ALL_IN_ONE']);
   });
 
@@ -122,7 +123,7 @@ describe('the canonical plan presentation', () => {
     for (const plan of PLANS) {
       const pres = planPresentationByCode(plan.code);
       expect(pres).not.toBeNull();
-      expect(pres!.amount_minor).toBe(plan.amount_minor);
+      expect(pres!.prices).toEqual(plan.prices);
       expect(pres!.recommended).toBe(plan.recommended);
     }
   });

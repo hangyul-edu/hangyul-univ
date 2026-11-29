@@ -1,0 +1,43 @@
+# Production API host: TLS edge, API, worker, Redis, ClamAV. PostgreSQL and object storage are managed services reached
+# by URL — they are not containers here, so their backups and encryption are the provider's. See docs/DEPLOYMENT.md §9.
+#
+#   docker compose -f infra/production/docker-compose.yml run --rm migrate
+#   docker compose -f infra/production/docker-compose.yml up -d
+#
+# ./secrets/api.env (mode 600, never committed) holds every HG_* value from docs/deployment/VERCEL_ENV_MATRIX.md.
+# The server refuses to start in production when any of them is missing, a placeholder, a test key or a tunnel origin.
+x-api: &api
+  image: hangyul-univ-api
+  build: { context: ../.., dockerfile: infra/production/Dockerfile }
+  env_file: [./secrets/api.env]
+  environment: { HG_ENV: production, HG_REDIS_URL: "redis://redis:6379/0", HG_MALWARE_SCANNER: clamd, HG_CLAMD_HOST: clamav, HG_CLAMD_PORT: "3310" }
+  restart: unless-stopped
+  depends_on: [redis, clamav]
+services:
+  migrate:
+    <<: *api
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    profiles: [ops]
+  api:
+    <<: *api
+    healthcheck: { test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8001/healthz', timeout=5)"], interval: 20s, timeout: 6s, retries: 5 }
+  worker:
+    <<: *api
+    command: ["python", "-m", "app.worker"]
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: ["redis:/data"]
+    restart: unless-stopped
+  clamav:
+    image: clamav/clamav:stable
+    volumes: ["clamav:/var/lib/clamav"]
+    restart: unless-stopped
+  edge:
+    image: caddy:2-alpine
+    ports: ["80:80", "443:443"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy:/data"]
+    depends_on: [api]
+    restart: unless-stopped
+volumes: { redis: {}, clamav: {}, caddy: {} }

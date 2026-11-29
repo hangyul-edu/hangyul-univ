@@ -212,21 +212,21 @@
 /* The recommended plan carries the one primary; the other two are SECONDARY — the same filled neutral as every other
    secondary on the site, rather than V15's two different outline weights. */
 .kn .kn-plan__cta {
-  border: 0;
+  /* The secondary surface is white (final launch pass): without its edge the button is a word on a page. */
+  border: 1px solid var(--hg-border-control, #8c867c);
   border-radius: var(--hg-control-radius);
   min-height: var(--hg-control-height);
   background: var(--hg-control-secondary-bg);
   color: var(--hg-control-secondary-text);
 }
-.kn .kn-plan__cta:hover { background: var(--hg-control-secondary-bg-hover); border-color: transparent; color: var(--hg-control-secondary-text); }
+.kn .kn-plan__cta:hover { background: var(--hg-control-secondary-bg-hover); border-color: var(--hg-text); color: var(--hg-control-secondary-text); }
 .kn .kn-plan__cta:active { background: var(--hg-control-secondary-bg-pressed); }
-.kn .kn-plan[data-plan='premium'] .kn-plan__cta { border: 0; }
 .kn .kn-plan[data-plan='premium'] .kn-plan__cta:hover { background: var(--hg-control-secondary-bg-hover); color: var(--hg-control-secondary-text); }
 .kn .kn-plan[data-recommended] .kn-plan__cta,
 .kn .kn-plan[data-recommended] .kn-plan__cta:hover,
 .kn .kn-plan[data-recommended] .kn-plan__cta:focus-visible,
 .kn .kn-plan[data-recommended] .kn-plan__cta:active { color: var(--hg-text-on-primary); }
-.kn .kn-plan[data-recommended] .kn-plan__cta { background: var(--hg-primary); }
+.kn .kn-plan[data-recommended] .kn-plan__cta { background: var(--hg-primary); border-color: transparent; }
 .kn .kn-plan[data-recommended] .kn-plan__cta:hover { background: var(--hg-primary-hover); }
 .kn .kn-plan[data-recommended] .kn-plan__cta:active { background: var(--hg-primary-pressed); }
 
@@ -397,4 +397,10 @@
 @media (max-width: 479.98px) {
   .kn .kn-btn { max-width: 100%; min-width: 0; white-space: normal; text-align: center; line-height: 1.25; padding-block: 10px; }
   .hg-uni-hero__inner, .hg-uni-hero__act { min-width: 0; max-width: 100%; }
+}
+
+/* Desktop: a control reached with Shift+Tab stops below the floating pill too (WCAG 2.2 · 2.4.11). Anchors already carry
+   their own offset above; this is for everything that only ever receives focus. */
+@media (min-width: 768px) {
+  .kn main :is(summary, a[href], button, input, select, textarea):not([id]) { scroll-margin-block: calc(var(--kn-header-top, 16px) + 56px + 24px) 24px; }
 }

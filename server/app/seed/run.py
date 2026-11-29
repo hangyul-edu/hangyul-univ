@@ -176,7 +176,7 @@ def seed_products(db: Session):
 
     V15: this function used to *contain* the catalogue — FREE_EXPLORER / APPLICATION_SUPPORT /
     PREMIUM_SUCCESS, with USD defaults and KR/VN regional rows. None of that was ever approved. The owner's
-    business plan defines three KRW plans and one price each, so the numbers now live in
+    business plan defines three plans with one fixed price per currency, so the numbers now live in
     ``packages/types/src/plans.ts``, are generated into ``shared/plans.json``, and this seed only writes what
     it is given. Editing a price here would reintroduce exactly the drift V15 removed.
 
@@ -191,10 +191,10 @@ def seed_products(db: Session):
         )
         db.add(p)
         db.flush()
-        # One price per plan. The plan document states a single retail price; a second currency or a
-        # country row would mean the homepage and a student's checkout could disagree.
-        db.add(ServicePrice(product_id=p.id, currency=plan["currency"], amount_minor=plan["amount_minor"],
-                            country_code=None, is_demo=False))
+        # One price per plan and currency: the two owner-approved lists, and no country rows — which list applies is the
+        # payment rail's answer, not the student's country's.
+        for currency, amount in plan["prices"].items():
+            db.add(ServicePrice(product_id=p.id, currency=currency, amount_minor=amount, country_code=None, is_demo=False))
     db.flush()
 
 

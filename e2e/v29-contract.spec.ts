@@ -43,7 +43,12 @@ test('a new student starts All-in-One and reads the contract on /services', asyn
   await uiLogin(page, 'student', email, password, 'en');
   await page.goto(`${URLS.student}/services?plan=all_in_one&lang=en`);
   // Before buying: the order block carries the 이용 안내 in full.
-  await expect(page.locator('.sv29-notes li')).toHaveCount(7); // premiumScope only for Premium
+  await expect(page.locator('.sv29-notes li')).toHaveCount(7); // dollars: premiumScope only for Premium, no won note
+  await expect(page.locator('.sp-order__total')).toContainText('$349');
+  // The same screen for a Korean reader: the fixed won price, stated in won (never a conversion).
+  await page.goto(`${URLS.student}/services?plan=all_in_one&lang=ko`);
+  await expect(page.locator('.sp-order__total')).toContainText('469,000');
+  await expect(page.locator('.sv29-notes')).not.toContainText('USD');
   // The paid state, through the e2e fixture helper (the same transition a payment performs; no such action exists in the product).
   fixturePay({ email, product: 'ALL_IN_ONE' });
   await page.goto(`${URLS.student}/services?lang=en`);
@@ -55,7 +60,14 @@ test('a new student starts All-in-One and reads the contract on /services', asyn
   await expect(current.locator('.sv15-scope')).toContainText('We track the application dates'); // All-in-One: dormitory dates
   // Upgrade: what changes, and no invented price.
   await page.getByText('See the other plans').click();
-  await page.getByRole('button', { name: /Change to Premium/ }).click();
+  // 2026-11-29: no price and no buy button on another plan while upgrade pricing is undecided — the control asks the team,
+  // and the message opens already addressed to the question.
+  const premium = page.locator('.sv15-plan', { hasText: 'Premium' });
+  await expect(premium).not.toContainText(/\$599|799,000/);
+  await premium.getByRole('link', { name: 'Ask the team about upgrading' }).click();
+  await expect(page).toHaveURL(/\/messages/);
+  await expect(page.locator('#conv-subject')).toHaveValue(/Premium/);
+  await page.goto(`${URLS.student}/services?upgrade=premium&lang=en`);
   const up = page.locator('.sv29-upgrade');
   await expect(up).toContainText('No round limit within your contract');
   await expect(up).toContainText("Upgrade pricing hasn't been set yet");

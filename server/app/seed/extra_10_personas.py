@@ -116,7 +116,7 @@ def _assign(db: Session, u, ctx, slug: str) -> AgencyAssignment:
     org = ctx["agencies"][slug]
     counselor = ctx["counselors"][slug][0]
     prod = db.query(ServiceProduct).filter_by(code="PREMIUM").one()
-    price = next(p for p in prod.prices if p.country_code is None)
+    price = next(p for p in prod.prices if p.country_code is None and p.currency == "USD")
     created = NOW - timedelta(days=120)
     order = Order(user_id=u.id, product_id=prod.id, price_id=price.id, currency=price.currency, amount_minor=price.amount_minor, status=OrderStatus.PAID, paid_at=created, created_at=created)
     db.add(order)

@@ -76,7 +76,7 @@ def seed(db, ctx) -> None:
     products = {p.code: p for p in db.scalars(select(ServiceProduct))}
     if len(products) < 3:
         return
-    prices = {c: next((pr for pr in p.prices if pr.country_code is None), None) for c, p in products.items()}
+    prices = {c: next((pr for pr in p.prices if pr.country_code is None and pr.currency == "USD"), None) for c, p in products.items()}
 
     orders = db.scalars(select(Order).where(Order.status == OrderStatus.PAID, Order.kind != "ADD_ON")).all()
     # Work per student, read from the records rather than assumed.

@@ -203,7 +203,7 @@ export default function Privacy() {
       <ul>
         {/* Each of these is implemented and testable; see docs/SECURITY.md and server/tests/test_security.py.
             Nothing aspirational is listed, and no configuration detail that would help an attacker. */}
-        {['access', 'roles', 'audit', 'transport', 'links', 'passwords', 'uploads'].map((k) => (
+        {['access', 'audit', 'transport', 'links', 'passwords', 'uploads'].map((k) => (
           <li key={k}>{t(`v12.privacy.security.${k}`)}</li>
         ))}
       </ul>

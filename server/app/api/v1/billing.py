@@ -48,8 +48,9 @@ from app.models.base import utcnow
 from app.models.business import PaymentCustomer, PaymentMethodRegistration, PaymentWebhookEvent, StudentPaymentMethod
 from app.models.enums import AddOnStatus, OrderStatus
 from app.services import billing as billing_svc
+from app.services import entitlements as entitlements_svc
 from app.services import monitoring
-from app.services.payments import NotConfigured, ProviderError
+from app.services.payments import NotConfigured, ProviderError, demo_allowed
 
 log = logging.getLogger(__name__)
 
@@ -114,6 +115,8 @@ def method_payload(m: StudentPaymentMethod, *, currency: str | None = None) -> d
     return {
         "id": str(m.id),
         "kind": m.kind,
+        #: What this method pays in — the currency its merchant settles. The price list follows from it.
+        "currency": billing_svc.merchant_for_kind(m.kind).currency or None,
         "brand": m.card_brand,
         "last4": m.last4,
         "masked_number": m.masked_number,
@@ -147,6 +150,56 @@ def settle_initial_state(db: Session, order: Order) -> None:
     order.payment_state = "BILLING_KEY_READY" if _usable_methods(db, order.user_id, order.currency) else "PAYMENT_METHOD_REQUIRED"
 
 
+def lock_purchases(db: Session, user_id) -> None:
+    """Serialise everything that can start a charge for one student, until this transaction ends.
+
+    A row lock on an order stops one order being charged twice. It does nothing about two tabs holding two *different*
+    orders for a plan, which is the same customer paying twice.
+    """
+    digest = hashlib.sha256(b"hg-purchase:" + str(user_id).encode()).digest()
+    db.execute(select(func.pg_advisory_xact_lock(int.from_bytes(digest[:8], "big", signed=True))))
+
+
+def _under_review(db: Session, order: Order) -> bool:
+    """Toss holds a payment for this order that does not match it. Nothing more is charged until a person has looked."""
+    return db.scalar(select(Payment.id).where(Payment.order_id == order.id, Payment.status == "REVIEW").limit(1)) is not None
+
+
+def open_plan_orders(db: Session, user_id, *, exclude=None) -> list[Order]:
+    q = (select(Order).where(Order.user_id == user_id, Order.status == OrderStatus.PENDING, Order.kind != "ADD_ON")
+         .order_by(Order.created_at).with_for_update())
+    return [o for o in db.scalars(q) if o.id != exclude]
+
+
+def settle_other_plan_orders(db: Session, user_id, *, exclude=None) -> list[Order]:
+    """The student's other unpaid plan orders, after making sure none of them is — or may already be — paid.
+
+    Raises when one is in flight, under review, or turns out to have been paid. Call with ``lock_purchases`` held.
+    """
+    out = []
+    for other in open_plan_orders(db, user_id, exclude=exclude):
+        if other.payment_state == "CHARGING":
+            outcome = _resolve_open_attempts(db, other)
+            if outcome == "PAID":
+                db.commit()
+                raise _refuse(409, "PLAN_ALREADY_ACTIVE", "This plan is already active on your account.")
+            if outcome == "IN_PROGRESS":
+                db.commit()
+                raise _refuse(409, "PAYMENT_IN_PROGRESS", "A payment is already being processed.")
+        if _under_review(db, other):
+            db.commit()
+            raise _refuse(409, "PAYMENT_UNDER_REVIEW", "The Hangyul Univ team is checking an earlier payment.")
+        out.append(other)
+    return out
+
+
+def cancel_unpaid(db: Session, order: Order, *, actor, reason: str) -> None:
+    """Close an order nothing was charged for, so it can never be paid later by a forgotten tab."""
+    order.status, order.payment_state = OrderStatus.CANCELLED, "CANCELLED"
+    audit(db, action="order.superseded", entity_type="order", entity_id=order.id, actor=actor, subject_user_id=order.user_id,
+          detail={"reason": reason})
+
+
 def _order_out(db: Session, order: Order) -> dict:
     from app.api.v1.student import _order_payload
 
@@ -163,7 +216,7 @@ def _locked_order(db: Session, order_id, user_id=None) -> Order:
 # ============================================================================================ options
 
 @router.get("/payments/options")
-def payment_options(order_id: uuid.UUID | None = None, currency: str | None = None,
+def payment_options(request: Request, order_id: uuid.UUID | None = None, currency: str | None = None,
                     p: Principal = Depends(require_student), db: Session = Depends(get_db)):
     """Which payment methods can be used, and the student's saved ones. Contains no key of any kind.
 
@@ -183,7 +236,8 @@ def payment_options(order_id: uuid.UUID | None = None, currency: str | None = No
         av = billing_svc.availability(kind, currency=currency)
         methods.append({"kind": kind, "available": av.available, "reason": av.reason, "currency": av.currency})
     return {
-        "provider": s.payment_provider,
+        # A public visitor of a server on the demo provider is told payment is not available — because it is not.
+        "provider": s.payment_provider if s.payment_provider != "demo" or demo_allowed(request.headers) else "none",
         "mode": "live" if s.toss_env == "live" else "test",
         "live_payment_enabled": bool(s.toss_env == "live" and s.live_payment_enabled),
         # The commercial model, stated by the server so no client can drift from it.
@@ -255,7 +309,9 @@ def start_registration(body: RegistrationIn, p: Principal = Depends(require_stud
         "sdk": billing_svc.SDK_URL,
         "client_key": m.client_key,
         "customer_key": ck,
-        "method": billing_svc._BILLING_AUTH_METHOD[body.kind],  # noqa: SLF001
+        "method": billing_svc.billing_auth_request(body.kind)["method"],
+        #: The complete method-specific part of the SDK call (card, or an easy pay's own window).
+        "auth_request": billing_svc.billing_auth_request(body.kind),
         "success_url": base + "&result=success",
         "fail_url": base + "&result=fail",
         "customer_name": (p.user.full_name or "")[:100] or None,
@@ -371,6 +427,13 @@ def complete_registration(registration_id: uuid.UUID, body: RegistrationComplete
                     StudentPaymentMethod.user_id == p.id, StudentPaymentMethod.status == "ACTIVE",
                     StudentPaymentMethod.kind == reg.kind, StudentPaymentMethod.last4 == issued.last4,
                     StudentPaymentMethod.issuer_code == issued.issuer_code)):
+                _revoke(db, old, actor=p, reason="replaced")
+        elif reg.kind in billing_svc.EASY_PAY_KINDS:
+            # A wallet reports nothing that tells two registrations apart, so a student has one per wallet: two
+            # identical "Naver Pay" rows would be a choice nobody can make.
+            for old in db.scalars(select(StudentPaymentMethod).where(
+                    StudentPaymentMethod.user_id == p.id, StudentPaymentMethod.status == "ACTIVE",
+                    StudentPaymentMethod.kind == reg.kind, StudentPaymentMethod.last4.is_(None))):
                 _revoke(db, old, actor=p, reason="replaced")
         has_default = db.scalar(select(func.count()).select_from(StudentPaymentMethod).where(
             StudentPaymentMethod.user_id == p.id, StudentPaymentMethod.status == "ACTIVE",
@@ -574,12 +637,15 @@ def pay_order(order_id: uuid.UUID, body: PayIn, p: Principal = Depends(require_s
     """
     if get_settings().payment_provider != "toss":
         raise _refuse(409, "PAYMENT_UNAVAILABLE", "Payment is not available on this server.")
+    lock_purchases(db, p.id)
     order = _locked_order(db, order_id, p.id)
     if order.status == OrderStatus.PAID:
         db.commit()
         return {**_order_out(db, order), "already_paid": True}
     if order.status != OrderStatus.PENDING:
         raise _refuse(409, "ORDER_NOT_PAYABLE", "This order can no longer be paid.")
+    if _under_review(db, order):
+        raise _refuse(409, "PAYMENT_UNDER_REVIEW", "The Hangyul Univ team is checking an earlier payment.")
     if not body.one_time_confirmed:
         raise _refuse(422, "CONSENT_REQUIRED", "Confirm the one-time payment to continue.")
     if body.amount_minor != order.amount_minor or body.currency.upper() != order.currency:
@@ -596,6 +662,15 @@ def pay_order(order_id: uuid.UUID, body: PayIn, p: Principal = Depends(require_s
     if settled == "IN_PROGRESS":
         db.commit()
         raise _refuse(409, "PAYMENT_IN_PROGRESS", "A payment for this order is already being processed.")
+
+    if order.kind != "ADD_ON":
+        # One plan, one purchase: a second order opened in another tab (or left over from an earlier visit) is never
+        # charged on top of a plan that is active, or of a charge that is still in flight.
+        settle_other_plan_orders(db, p.id, exclude=order.id)
+        if entitlements_svc.active_engagement(db, p.id) is not None:
+            cancel_unpaid(db, order, actor=p, reason="plan_already_active")
+            db.commit()
+            raise _refuse(409, "PLAN_ALREADY_ACTIVE", "This plan is already active on your account.")
 
     if body.payment_method_id is not None:
         method = db.scalar(select(StudentPaymentMethod).where(StudentPaymentMethod.id == body.payment_method_id))
@@ -661,7 +736,7 @@ def pay_order(order_id: uuid.UUID, body: PayIn, p: Principal = Depends(require_s
         return {**_order_out(db, order), "already_paid": True}
 
     if failure is not None:
-        if failure.code in billing_svc.INDETERMINATE_CODES:
+        if billing_svc.indeterminate(failure):
             # It is not known whether money moved. Nothing is marked failed and nothing is retried here.
             audit(db, action="order.charge_unconfirmed", entity_type="order", entity_id=order.id, actor=p, subject_user_id=p.id,
                   detail={"attempt": attempt, "code": failure.code})
@@ -679,6 +754,12 @@ def pay_order(order_id: uuid.UUID, body: PayIn, p: Principal = Depends(require_s
         db.commit()
         raise _refuse(402, billing_svc.failure_category(failure.code), "The payment was not approved. You have not been charged.")
 
+    if not charge.paid and charge.status not in ("ABORTED", "EXPIRED", "CANCELED", "PARTIAL_CANCELED"):
+        # Not a refusal: the provider has the payment and has not finished with it.
+        audit(db, action="order.charge_unconfirmed", entity_type="order", entity_id=order.id, actor=p, subject_user_id=p.id,
+              detail={"attempt": attempt, "provider_status": charge.status})
+        db.commit()
+        return JSONResponse(status_code=202, content={**_order_out(db, order), "code": "PAYMENT_PENDING_CONFIRMATION"})
     if not charge.paid:
         pay.status, pay.failure_code, pay.raw = "FAILED", (charge.failure_code or charge.status)[:64], charge.raw
         order.payment_state = "FAILED"
@@ -689,7 +770,7 @@ def pay_order(order_id: uuid.UUID, body: PayIn, p: Principal = Depends(require_s
     if not _matches(order, pay, charge):
         _mismatch(db, order, pay, charge)
         db.commit()
-        raise _refuse(409, "AMOUNT_MISMATCH", "The payment could not be verified. The Hangyul Univ team has been notified.")
+        raise _refuse(409, "PAYMENT_UNDER_REVIEW", "The payment could not be verified. The Hangyul Univ team has been notified.")
     _finish_paid(db, order, pay, charge)
     db.commit()
     return {**_order_out(db, order), "already_paid": False, "payment_method": method_payload(method)}
@@ -937,6 +1018,10 @@ def _webhook_payment(db: Session, provider_order_id: str | None) -> str:
             return "AMOUNT_MISMATCH"
         _finish_paid(db, order, pay, charge)
         return "APPLIED"
+    if charge.paid and order.status == OrderStatus.CANCELLED:
+        monitoring.record("PAYMENT_ERROR", "payments.webhook", "provider reports a payment on a cancelled order",
+                          detail={"order_id": str(order.id), "provider_order_id": provider_order_id})
+        return "PAID_BUT_CANCELLED"
     if charge.status in ("CANCELED", "PARTIAL_CANCELED") and order.status == OrderStatus.PAID and pay.status == "PAID":
         return "APPLIED" if _sync_refund(db, order, pay, charge, reason="Cancelled at the provider") else "NO_CHANGE"
     return "NO_CHANGE"

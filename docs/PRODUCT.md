@@ -19,8 +19,8 @@ prefix are historical internal names for **Hangyul's internal Operations/Admin p
 
 ## What the student buys
 
-One of three **one-time plans in USD** (never a subscription): Basic $179, All-in-One $349 (core product), Premium
-$599 — plus optional additional services the team proposes for that student at an exact price. Searching the
+One of three **one-time plans** (never a subscription): Basic, All-in-One (core product), Premium — international price
+$179 / $349 / $599, domestic price ₩239,000 / ₩469,000 / ₩799,000 (two fixed lists; the payment method decides which) — plus optional additional services the team proposes for that student at an exact price. Searching the
 public university directory and saving universities are free. **Personalised university matching is part of the
 purchased service** (owner decision 2026-11-19, `docs/owner/개선사항_261119.pdf` §1): Marketing `유학 준비` → Student login →
 plan/checkout if no plan → `/match` (matching and university selection). There is no anonymous Quick Fit any more. Full contract: [SERVICE_CATALOG.md](SERVICE_CATALOG.md).
@@ -77,7 +77,8 @@ versioning and UI placement: [`SERVICE_CATALOG.md`](SERVICE_CATALOG.md). Catalog
 
 | | 베이직 Basic | 올인원 All-in-One | 프리미엄 Premium |
 |---|--:|--:|--:|
-| Price (one-time, USD) | **$179** | **$349** | **$599** |
+| International price (one-time, USD) | **$179** | **$349** | **$599** |
+| Domestic price (one-time, KRW: Korean cards and Korean easy pay) | **₩239,000** | **₩469,000** | **₩799,000** |
 | Consultation support | 1 day | 3 days | contracted service term |
 | Follow-up | 1 consultation | responsible team | priority response |
 | Universities recommended | up to 3 | up to 5 | up to 7 |

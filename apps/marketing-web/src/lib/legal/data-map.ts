@@ -128,10 +128,10 @@ export const DATA_CATEGORIES: DataCategory[] = [
  * Third parties that can receive personal information, and the state in the product that puts them there.
  * A recipient is listed on the page only when the student's own case has reached that state — which is what
  * brief Part 3 means by "the application sharing state in the backend must control the truth". Hangyul does not
- * claim every university or agency receives every document.
+ * claim every university receives every document, and there is no external agency in the operating model: Hangyul's own
+ * operations team does the work, and is not a third party.
  */
 export const DISCLOSURES = [
-  { key: 'agency', consent: 'SHARE_WITH_AGENCY', trigger: 'the student buys a plan that includes agency support, or accepts an assignment' },
   { key: 'university', consent: 'SHARE_WITH_UNIVERSITY', trigger: 'the student submits an application to that university' },
   { key: 'sponsor', consent: 'sponsor-link create/revoke record', trigger: 'the student creates a read-only, expiring sponsor link and chooses its scopes' },
 ] as const;

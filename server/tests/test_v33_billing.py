@@ -138,7 +138,7 @@ def toss(monkeypatch):
         "toss_easypay_billing_currency": "KRW",
         "toss_capability_domestic_card": "UNVERIFIED", "toss_capability_foreign_card": "UNVERIFIED",
         "toss_capability_toss_pay": "UNVERIFIED", "toss_capability_naver_pay": "UNVERIFIED",
-        "toss_return_origin": "https://app.example.invalid",
+        "toss_return_origin": "https://app.example.com", "public_api_origin": "https://api.example.com",
     }.items():
         monkeypatch.setattr(s, k, v)
     fake = FakeToss()
@@ -244,8 +244,8 @@ def test_options_name_each_method_and_why_it_is_unavailable(client, toss, studen
     by = {m["kind"]: m for m in body["methods"]}
     assert by["FOREIGN_CARD"]["available"] is True
     assert by["DOMESTIC_CARD"] == {"kind": "DOMESTIC_CARD", "available": False, "reason": "CURRENCY_MISMATCH", "currency": "KRW"}
-    # Toss documents no registration method for easy-pay billing; it is unavailable, not improvised.
-    assert by["TOSS_PAY"]["reason"] == "PROVIDER_SPEC_REQUIRED" and by["NAVER_PAY"]["reason"] == "PROVIDER_SPEC_REQUIRED"
+    # Easy pay settles won: it cannot pay a dollar order.
+    assert by["TOSS_PAY"]["reason"] == "CURRENCY_MISMATCH" and by["NAVER_PAY"]["reason"] == "CURRENCY_MISMATCH"
     assert "_sk_" not in json.dumps(body) and "_ck_" not in json.dumps(body)
 
 
@@ -256,7 +256,7 @@ def test_registration_hands_the_browser_a_client_key_and_an_opaque_customer_key_
     assert r.status_code == 201, r.text
     body = r.json()
     assert body["client_key"] == TK + "foreignstub" and body["method"] == "CARD"
-    assert body["success_url"].startswith("https://app.example.invalid/services/payment-methods/return?registration=")
+    assert body["success_url"].startswith("https://app.example.com/services/payment-methods/return?registration=")
     text = json.dumps(body)
     assert SK not in text and "sec-foreign-stub" not in text
     ck = body["customer_key"]
@@ -346,10 +346,24 @@ def test_the_student_closing_the_window_is_a_cancellation_not_an_error(client, t
     assert db.get(Order, uuid.UUID(order["order_id"])).payment_state == "PAYMENT_METHOD_REQUIRED"
 
 
-def test_easy_pay_registration_is_refused_by_name(client, toss, student):
-    r = client.post(f"{API}/me/payment-methods/registrations", json={"kind": "TOSS_PAY"}, headers=student["h"])
-    assert r.status_code == 503
-    assert r.json()["detail"] | {"message": ""} == {"code": "METHOD_UNAVAILABLE", "reason": "PROVIDER_SPEC_REQUIRED", "message": ""}
+@pytest.mark.parametrize("kind,code", [("TOSS_PAY", "TOSSPAY"), ("NAVER_PAY", "NAVERPAY")])
+def test_easy_pay_opens_its_own_registration_window_on_the_easypay_merchant(client, toss, student, db, kind, code):
+    """Toss's published SDK types: `requestBillingAuth({method: 'CARD', flowMode: 'DIRECT', easyPay})`."""
+    start, done = _register(client, student["h"], kind=kind)
+    assert start["auth_request"] == {"method": "CARD", "flowMode": "DIRECT", "easyPay": code}
+    assert start["client_key"] == TK + "easystub" and toss.issues[-1]["mid"] == "bill_talkspm0"
+    assert done.status_code == 200 and done.json()["payment_method"]["currency"] == "KRW"
+
+
+def test_easy_pay_is_not_offered_live_until_its_own_capability_is_verified(toss, monkeypatch):
+    s = get_settings()
+    monkeypatch.setattr(s, "toss_env", "live")
+    monkeypatch.setattr(s, "live_payment_enabled", True)
+    monkeypatch.setattr(s, "toss_easypay_billing_client_key", "live_" + "ck_stub")
+    monkeypatch.setattr(s, "toss_easypay_billing_secret_key", "live_" + "sk_stub")
+    monkeypatch.setattr(s, "toss_capability_toss_pay", "VERIFIED")
+    assert billing_svc.availability("TOSS_PAY").available
+    assert billing_svc.availability("NAVER_PAY").reason == "CAPABILITY_UNVERIFIED"
 
 
 # ============================================================================================ the one charge
@@ -509,7 +523,14 @@ def test_a_provider_amount_that_is_not_the_orders_activates_nothing(client, toss
     _register(client, student["h"], order_id=order["order_id"])
     toss.charge_amount = 100
     r = _pay(client, student["h"], order)
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "AMOUNT_MISMATCH"
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "PAYMENT_UNDER_REVIEW"
+    # Money moved at the provider: nothing else may be charged until a person has looked — not this order, not a new one.
+    toss.charge_amount = None
+    r = _pay(client, student["h"], order)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "PAYMENT_UNDER_REVIEW"
+    r = client.post(f"{API}/me/orders", headers=student["h"], json={"product_code": "BASIC", "currency": "USD"})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "PAYMENT_UNDER_REVIEW"
+    assert len(toss.charges) == 1
     row = db.get(Order, uuid.UUID(order["order_id"]))
     assert row.status == OrderStatus.PENDING and _engagements(db, _uid(db, student["email"])) == 0
     assert db.scalar(select(Payment).where(Payment.order_id == row.id)).status == "REVIEW"

@@ -1,12 +1,12 @@
 import { errorText } from '@hangyul/i18n';
 import { useApi } from '@hangyul/auth';
 import { ArrowLeft, MessageCircle, Paperclip, Plus, Send, Video, X } from '@hangyul/icons';
-import type { ChatMessage, ConversationDetail, MessageAttachment } from '@hangyul/types';
+import { planFromParam, type ChatMessage, type ConversationDetail, type MessageAttachment } from '@hangyul/types';
 import { Avatar, Button, EmptyState, Field, FileDrop, Input, Modal, QueryState, Skeleton, Textarea, useToast, type FileDropHandle } from '@hangyul/ui';
 import { cx, formatDate, formatDateTime, formatRelative } from '@hangyul/utils';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 
 import { PageIntro } from '../components/bits';
 import { TeamAvatar } from '../components/TeamAvatar';
@@ -60,13 +60,13 @@ function MessageLinks({ m }: { m: ChatMessage }) {
   );
 }
 
-function NewConversation({ onClose }: { onClose: () => void }) {
+function NewConversation({ onClose, initialSubject = '' }: { onClose: () => void; initialSubject?: string }) {
   const { t } = useT();
   const api = useApi();
   const qc = useQueryClient();
   const nav = useNavigate();
   const toast = useToast();
-  const [subject, setSubject] = useState('');
+  const [subject, setSubject] = useState(initialSubject);
   const [body, setBody] = useState('');
   const m = useMutation({
     mutationFn: () => api.messages.start({ subject: subject.trim(), body: body.trim() }),
@@ -252,7 +252,21 @@ export default function Messages() {
   const { t, locale } = useT();
   const { id } = useParams();
   const q = useConversations(20_000);
-  const [creating, setCreating] = useState(false);
+  const [sp, setSp] = useSearchParams();
+  // "Ask the team" links carry what the question is about (`?compose=addon`, `?compose=upgrade:premium`): the message
+  // opens already addressed to it. Before this the link landed on the list and the question was lost.
+  const compose = sp.get('compose');
+  const [creating, setCreating] = useState(!!compose);
+  const close = () => { setCreating(false); if (compose) setSp((p) => { p.delete('compose'); return p; }, { replace: true }); };
+  const plan = planFromParam(compose?.startsWith('upgrade:') ? compose.slice(8) : null);
+  const initialSubject = plan ? `${t('v15.services.title')} · ${t(`common:v29.pricing.${plan.slug}.name`)}` : compose === 'addon' ? t('v29.services.addOn.title') : '';
+  const nav = useNavigate();
+  // Beside the list there is room for a conversation, so the newest one is open: an empty pane asking to pick from a
+  // list of one is a step nobody needs. On a phone the list *is* the screen, and stays it.
+  const newest = q.data?.[0]?.id;
+  useEffect(() => {
+    if (!id && !compose && newest && window.matchMedia('(min-width: 1024px)').matches) nav(`/messages/${newest}`, { replace: true });
+  }, [id, compose, newest, nav]);
   return (
     <div className="st-page">
       <div className={cx('st-inbox-intro', id && 'st-hide-mobile')}>
@@ -290,7 +304,7 @@ export default function Messages() {
           {id ? <Thread key={id} id={id} /> : <EmptyState icon={<MessageCircle />} title={t('messages.pick')} text={t('messages.pickText')} />}
         </div>
       </div>
-      {creating && <NewConversation onClose={() => setCreating(false)} />}
+      {creating && <NewConversation key={initialSubject} initialSubject={initialSubject} onClose={close} />}
     </div>
   );
 }

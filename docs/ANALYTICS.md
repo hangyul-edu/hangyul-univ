@@ -55,8 +55,8 @@ All server-side; properties carry codes only — never document text, essay cont
 
 | Event | When | Key properties | Question it answers |
 |---|---|---|---|
-| `checkout_started` | Plan order created | plan, catalog_version | Which plan do buyers reach checkout with? |
-| `plan_purchased` | Plan order PAID (engagement starts) | plan, catalog_version, kind | Plan mix by catalogue version |
+| `checkout_started` | Plan order created | plan, catalog_version, currency, amount_minor, method | Which plan do buyers reach checkout with? |
+| `plan_purchased` | Plan order PAID (engagement starts) | plan, catalog_version, kind, currency, amount_minor | Plan mix by catalogue version |
 | `upgrade_started` | A plan holder asks for a higher plan (refused until the owner sets upgrade pricing) | from, to, priced=false | How much upgrade demand is waiting on the pricing decision? |
 | `add_on_offered` / `add_on_approved` / `add_on_purchased` | Add-on lifecycle (offer → approve → paid) | code, quantity, plan | Which extras are needed, and how many offers convert? |
 | `service_limit_reached` | A request hits the contract (recorded even though the request is refused) | key, reason (LIMIT_REACHED · NOT_INCLUDED · NEW_DOCUMENT · UNMANAGED_APPLICATION · SERVICE_PERIOD_ENDED · NO_PLAN) | Where do plans run out, and is it the count or the scope? |

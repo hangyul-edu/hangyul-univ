@@ -50,8 +50,8 @@ test('documents are shown as requirements with a next step', async ({ page }) =>
   await uiLogin(page, 'student', 'student@demo.hangyul.kr');
   await page.goto(`${URLS.student}/documents`);
   // Owner 261119 (req. 6): the Saramin-model manager — completeness, then category bands with required/optional.
-  await expect(page.getByText(/^Documents \d+% complete$/).locator('visible=true').first()).toBeVisible();
-  await expect(page.getByText(/^\d+ of \d+ required documents complete$/).locator('visible=true').first()).toBeVisible();
+  await expect(page.getByText(/Documents \d+% complete/).locator('visible=true').first()).toBeVisible();
+  await expect(page.getByText(/\d+ of \d+ required documents complete/).locator('visible=true').first()).toBeVisible();
   await expect(page.getByRole('heading', { level: 2, name: 'Academic records' })).toBeVisible();
 });
 

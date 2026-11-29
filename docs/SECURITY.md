@@ -3,7 +3,7 @@
 Hangyul Univ processes passports, transcripts, family and financial documents. This file lists the controls that are
 implemented, the requirements every deployment must meet, and what production still needs.
 
-**Current deployment state (2026-11-18):** the four web apps are on Vercel; `/api` is rewritten same-origin to a tunnel
+**Current deployment state (2026-11-29):** the four web apps are on Vercel; `/api` is rewritten same-origin to a tunnel
 in front of the API running on a non-production host (see [DEPLOYMENT.md](DEPLOYMENT.md)). That host is **not** a
 production security environment: a durable production API host with TLS, private object storage, ClamAV, a secret
 manager, off-site backups and the worker service is an open launch blocker ([ROADMAP.md](ROADMAP.md)).
@@ -188,8 +188,9 @@ Design and evidence: [`payments/BILLING.md`](payments/BILLING.md); tests: `serve
 
 - **One rail.** Registration → billing key → one server-side charge. No ordinary-payment endpoint, no card form; card data never reaches Hangyul (registration is on Toss's hosted page). Only network, issuer code and last four digits are stored.
 - **Secrets.** Toss secret and security keys live in the server environment / secret store only (`SECRET_FIELDS`, `*_FILE` mounts). A merchant's **client** key is returned to a browser only by the registration endpoint. `customerKey` is an opaque random value per user, derived from nothing.
-- **Authority.** The server prices the order; the browser's echoed amount is compared and discarded. The return from Toss's page is a prompt to issue a key server-side, never proof of payment. Webhooks are deduplicated, signature-checked when signed, and used only to trigger a provider lookup.
-- **Exactly once.** Order row lock, durable `CHARGING` before the network call, per-attempt provider order id and idempotency key, provider lookup before any new attempt.
+- **Demo provider.** Refused in production and for any request that names a public host, so a tunnelled development server cannot activate a plan for free; the web app draws its button on private hosts only.
+- **Authority.** The server prices the order from the payment method's currency list; a body carrying an amount is refused; the browser's echoed amount is compared and discarded. The return from Toss's page is a prompt to issue a key server-side, never proof of payment. Webhooks are deduplicated, signature-checked when signed, and used only to trigger a provider lookup.
+- **Exactly once.** At most one open plan order per student, a per-student advisory lock over order creation and payment, a refusal to pay for a plan when one is active, order row lock, durable `CHARGING` before the network call, per-attempt provider order id and idempotency key, provider lookup before any new attempt.
 - **Ownership.** Orders, payment methods and registrations are owner-scoped (another student's id is 404); staff refunds are scoped to the staff member's students.
 - **Refunds.** Students cannot name their own refund (`HG_STUDENT_SELF_REFUND_ENABLED=false`); Operations executes an amount a person decided.
 - **Modes.** `HG_TOSS_ENV` is never inferred; test keys under live (or live under test) make the method unavailable. `HG_LIVE_PAYMENT_ENABLED` and a `VERIFIED` capability are both required to charge live. Production refuses to start on test keys, a non-contracted MID or a missing security/envelope key. `npm run release:payment-gate` fails the launch on any of these or on a secret in a browser bundle.

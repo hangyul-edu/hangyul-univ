@@ -168,10 +168,8 @@ retaken against production data with the demo labelling absent.
 2. **Play signing.** The AABs are signed with the V22 **QA keystore** (CN=Hangyul Univ QA, "not for store"); the
    Hangyul Univ upload keystore is not on this host. The owner must supply it (or let Play App Signing generate the
    upload key), then rebuild or re-sign.
-3. **Toss live keys and contracts.** Toss runs in TEST mode (plans bought by foreign-card key-in on MID
-   `bill_talkoab1`); `toss_live_keys_ready`, `toss_card_review_ready`, `toss_foreign_card_contract_ready` and the USD
-   multi-currency contract are all outstanding (`docs/payments/TOSS_FOREIGN_CARD_REVIEW.md` §7). Shipping to a store with
-   test keys would take money from nobody and fail every real purchase.
+3. **Payments.** Nothing is live (`docs/payments/BILLING.md` §6). The app hands checkout to the Student web; without a
+   verified live method the web says payment is not available. Do not submit a build that invites a purchase before one is.
    **Identity providers:** SendGrid / Twilio / Turnstile credentials are absent on this host; production refuses to boot
    without them, and sign-up cannot send a real code until they exist.
 4. **Privacy policy and terms URLs** — both stores reject without them.

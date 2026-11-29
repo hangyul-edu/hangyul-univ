@@ -135,6 +135,9 @@ html:has(.hg-sshell) { scroll-padding-top: 80px; scroll-padding-bottom: calc(58p
 .hg-tabbar a { min-width: 0; padding-inline: 2px; }
 .hg-tabbar a > span:not(.hg-tabbar__dot) { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 374px) { .hg-tabbar a { font-size: var(--hg-text-xs); letter-spacing: -0.01em; } }
+/* Five equal columns cut the two long labels on a phone while "Home" and "More" had room to spare: each tab takes what its
+   word needs, short ones give way, and only a label that still does not fit is shortened. Never narrower than a target. */
+@media (max-width: 479.98px) { .hg-tabbar { grid-template-columns: repeat(5, minmax(48px, max-content)); justify-content: space-between; padding-inline: 6px; } }
 .hg-tabbar a.active { color: var(--hg-selected-fg); font-weight: var(--hg-weight-semibold); }
 .hg-tabbar a.active svg { stroke-width: 2.1; }
 .hg-tabbar__dot { position: absolute; top: 7px; inset-inline-start: calc(50% + 7px); width: 8px; height: 8px; border-radius: 50%; background: var(--hg-primary); border: 2px solid var(--hg-surface); }

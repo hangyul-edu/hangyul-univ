@@ -20,7 +20,7 @@ const CHECK = process.argv.includes('--check');
 
 const {
   PLANS, COMPARE_ROWS, EXTERNAL_COSTS, COUNTED_ENTITLEMENTS, SERVICE_CATALOG, ADD_ONS, SERVICE_NOTES,
-  CONTRACTED_ESSAY_TYPES, UPGRADE_POLICY, compareCell,
+  CONTRACTED_ESSAY_TYPES, UPGRADE_POLICY, PLAN_CURRENCIES, DEFAULT_PLAN_CURRENCY, compareCell,
 } = await import(pathToFileURL(resolve(ROOT, 'packages/types/src/plans.ts')).href);
 
 // V29: the catalogue version and everything a purchase snapshots travel with the plans, so the server can
@@ -29,6 +29,8 @@ const {
 const payload = {
   _generated_by: 'scripts/plans/sync.mjs from packages/types/src/plans.ts — do not edit by hand',
   catalog: SERVICE_CATALOG,
+  currencies: PLAN_CURRENCIES,
+  default_currency: DEFAULT_PLAN_CURRENCY,
   counted_entitlements: COUNTED_ENTITLEMENTS,
   contracted_essay_types: CONTRACTED_ESSAY_TYPES,
   compare_rows: COMPARE_ROWS,
@@ -37,7 +39,7 @@ const payload = {
   upgrade_policy: UPGRADE_POLICY,
   plans: PLANS.map((p) => ({
     code: p.code, slug: p.slug, sort_order: p.sort_order, name_ko: p.name_ko, name_en: p.name_en,
-    currency: p.currency, amount_minor: p.amount_minor, recommended: p.recommended,
+    prices: p.prices, recommended: p.recommended,
     entitlements: p.entitlements,
     cells: Object.fromEntries(COMPARE_ROWS.map((r) => [r.key, compareCell(r, p)])),
   })),

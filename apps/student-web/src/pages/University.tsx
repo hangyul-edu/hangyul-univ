@@ -658,7 +658,7 @@ export default function University() {
         const program = u.programs.find((p) => p.id === sp.get('program')) ?? ranked[0];
         return (
           <div className="st-page su-page">
-            <nav className="hg-crumbs" aria-label={t('university.crumbs')}><Link to="/explore">{t('discover.title')}</Link><span aria-hidden>/</span><span>{u.name_en}</span></nav>
+            <nav className="hg-crumbs" aria-label={t('university.crumbs')}><Link to="/explore">{t('discover.title')}</Link><span aria-hidden>/</span><span>{localName(u)}</span></nav>
             <PlaceHero slug={slug} name={localName(u)} altName={otherName(u)} region={u.region}>
               <p className="hg-uni-hero__where">{u.city ? t(`common:region.${u.city}`, { defaultValue: u.city }) : null} · {t(`common:institution.${u.institution_type}`)}</p>
               <div className="su-place__save"><SaveButton universityId={u.id} name={localName(u)} size="md" /></div>

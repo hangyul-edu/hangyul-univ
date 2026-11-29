@@ -1,13 +1,19 @@
 {
   "$schema": "https://raw.githubusercontent.com/expo/eas-cli/main/schema/eas.schema.json",
   "cli": {
-    "version": ">= 12.0.0",
+    "version": ">= 16.0.0",
     "appVersionSource": "local"
   },
   "build": {
     "base": {
       "node": "24.19.0",
-      "env": {}
+      "env": {},
+      "android": {
+        "image": "sdk-57"
+      },
+      "ios": {
+        "image": "sdk-57"
+      }
     },
     "development": {
       "extends": "base",
@@ -45,12 +51,15 @@
       "distribution": "store",
       "channel": "production",
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://api.univ.talkhangyul.com"
+        "EXPO_PUBLIC_API_URL": "https://partner.univ.talkhangyul.com"
       },
       "android": {
-        "buildType": "app-bundle"
+        "buildType": "app-bundle",
+        "image": "sdk-57"
       },
-      "ios": {}
+      "ios": {
+        "image": "sdk-57"
+      }
     },
     "android-apk": {
       "extends": "preview",
@@ -63,9 +72,23 @@
       "ios": {
         "simulator": true
       }
+    },
+    "production-apk": {
+      "extends": "production",
+      "distribution": "internal",
+      "channel": "production",
+      "android": {
+        "buildType": "apk",
+        "image": "sdk-57"
+      }
     }
   },
   "submit": {
-    "production": {}
+    "production": {
+      "android": {
+        "track": "internal",
+        "releaseStatus": "draft"
+      }
+    }
   }
 }

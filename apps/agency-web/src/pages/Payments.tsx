@@ -14,6 +14,7 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 
 import { Person, useT } from '../components/bits';
+import { orderService } from '../lib/orders';
 import { RefundModal } from '../components/RefundModal';
 import { useUrlFilters } from '../lib/hooks';
 import { sumByCurrency } from '../lib/logic';
@@ -66,10 +67,15 @@ export default function Payments() {
     ? <Button size="sm" variant="ghost" icon={<Undo2 />} onClick={(e) => { e.stopPropagation(); setRefunding(o.id); }} aria-label={t('ops.refund.openFor', { student: o.student.full_name })}>{t('ops.refund.open')}</Button>
     : null);
 
+  // The kind of method and its masked label; the provider's own word only for rows that predate them.
+  const paidWith = (o: Order) => (o.paid_with
+    ? [t(`ops.pay.kind.${o.paid_with.kind}`), o.paid_with.masked_number].filter(Boolean).join(' ')
+    : o.method ? t(`ops.pay.method.${o.method}`, { defaultValue: o.method }) : '—');
+
   const cols: ColumnDef<Order>[] = [
     { id: 'student', accessorFn: (r) => r.student.full_name, header: t('misc.student'), size: 220, meta: { primary: true, priority: 1, minWidth: 190, label: t('misc.student') },
       cell: ({ row }) => <Person name={row.original.student.full_name} size={24} to={`/students/${row.original.student.id}`} /> },
-    { id: 'service', accessorKey: 'product_name', header: t('ops.pay.col.service'), meta: { label: t('ops.pay.col.service'), priority: 1, minWidth: 130 } },
+    { id: 'service', accessorFn: (r) => orderService(t, r), header: t('ops.pay.col.service'), meta: { label: t('ops.pay.col.service'), priority: 1, minWidth: 130 } },
     { id: 'amount', accessorFn: (r) => r.amount_minor, header: t('ops.pay.col.amount'), size: 110, meta: { numeric: true, priority: 1, minWidth: 96, label: t('ops.pay.col.amount'), exportValue: (r) => money(r.amount_minor, r.currency) },
       cell: ({ row }) => <span className="hg-num">{money(row.original.amount_minor, row.original.currency)}</span> },
     { id: 'state', accessorFn: stateOf, header: t('ops.pay.col.state'), size: 170, meta: { label: t('ops.pay.col.state'), priority: 1, minWidth: 150, exportValue: stateLabel },
@@ -110,7 +116,7 @@ export default function Payments() {
                   renderCard={(r) => (
                     <div className="ops-paycard">
                       <div className="ops-paycard__top">
-                        <Person name={r.student.full_name} size={28} to={`/students/${r.student.id}`} sub={r.product_name} />
+                        <Person name={r.student.full_name} size={28} to={`/students/${r.student.id}`} sub={orderService(t, r)} />
                         <span className="ops-paycard__amount hg-num">{money(r.amount_minor, r.currency)}</span>
                       </div>
                       <div className="ops-paycard__meta">
@@ -134,7 +140,7 @@ export default function Payments() {
             <div className="ops-pay__detailhead">
               <div>
                 <Link className="ops-pay__detailname" to={`/students/${detailOrder.student.id}`}>{detailOrder.student.full_name}</Link>
-                <div className="hg-subtle">{detailOrder.product_name} · {t('ops.pay.oneTimeShort')}</div>
+                <div className="hg-subtle">{orderService(t, detailOrder)} · {t('ops.pay.oneTimeShort')}</div>
               </div>
               <span className="ops-pay__detailamount hg-num">{money(detailOrder.amount_minor, detailOrder.currency)}</span>
             </div>
@@ -143,7 +149,7 @@ export default function Payments() {
                 { label: t('ops.pay.col.state'), value: stateCell(detailOrder) },
                 { label: t('ops.pay.detail.ordered'), value: formatDateTime(detailOrder.created_at, locale) },
                 { label: t('ops.pay.col.paid'), value: detailOrder.paid_at ? formatDateTime(detailOrder.paid_at, locale) : '—' },
-                { label: t('ops.pay.detail.method'), value: detailOrder.method ? t(`ops.pay.method.${detailOrder.method}`, { defaultValue: detailOrder.method }) : '—' },
+                { label: t('ops.pay.detail.method'), value: paidWith(detailOrder) },
                 ...(detailOrder.attempts !== undefined ? [{ label: t('ops.pay.detail.attempts'), value: <span className="hg-num">{detailOrder.attempts}</span> }] : []),
                 ...(detailOrder.failure_code ? [{ label: t('ops.pay.detail.failure'), value: <span className="hg-num ops-pay__danger">{detailOrder.failure_code}</span> }] : []),
                 { label: t('ops.pay.col.receipt'), value: receipt(detailOrder) },

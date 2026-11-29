@@ -41,6 +41,10 @@ with a named reviewer and a dated record. Reviewer notes left for the owner (bra
 in Thai/Mongolian, institution-type glosses) are listed in the sign-off file. Human review protocol:
 [`research/v9-validation-protocols.md`](research/v9-validation-protocols.md) §7.
 
+**Final pre-launch pass, 2026-11-29.** New strings: the won price note (36 locales), the currency switch label (36), payment under review / plan already
+active / refunded / paid-on (21 Student locales), payment-method kinds (Operations ko, en); "in US dollars" was removed from one
+Marketing sentence (36). AI-drafted from the existing reviewed sentences; **not reviewed by a human**.
+
 Measured in V32: 9,126 of 13,556 keys are active (`scripts/i18n/v32/census.mjs`); 3,668 are customer-critical;
 48,606 strings changed across 34 locales, 38,816 of which previously had no translation.
 

@@ -175,11 +175,16 @@ export default function Documents() {
           const groups = filterGroups(layout.groups, view);
           const showRequests = d.requests.length > 0 && (view === 'all' || view === 'todo');
           // The page's one primary button: the first request, else the first item that waits for the student.
-          const leadKey = d.requests.length ? null : layout.groups.flatMap((g) => g.items).find((i) => !i.done && i.required && ['missing', 'fix', 'action', 'expired'].includes(i.status))?.key;
+          // Jumping to a category the current view hides switches to "전체" first, then scrolls to the exact section.
+          const jump = (id: string) => { if (id !== 'requests' && !groups.some((g) => g.id === id)) setView('all'); setCurrent(id); go(id); };
+          const waiting = layout.groups.flatMap((g) => g.items).filter((i) => !i.done && i.required && ['missing', 'fix', 'action', 'expired'].includes(i.status));
+          // A correction outranks a missing upload: the one orange button goes to "고치기" when there is one.
+          const leadKey = d.requests.length ? null : (waiting.find((i) => i.status === 'fix') ?? waiting[0])?.key;
           return (
             <div className="dg-layout">
               <div className="dg-main" ref={main}>
-                <DocProgressBar layout={layout} onAdd={() => setSheet({ preset: null })} />
+                <DocProgressBar layout={layout} todo={vc.todo} requests={d.requests.length} current={current} opened={opened}
+                  onGo={jump} onOpenGroup={openGroup} onHideGroup={hideGroup} onAdd={() => setSheet({ preset: null })} />
                 <div className="dg-views">
                   <Segmented label={t('dossier:view.label')} value={view} onChange={(v) => setView(v as DocView)}
                     options={DOC_VIEWS.map((v) => ({ value: v, label: v === 'all' ? t('dossier:view.all') : `${t(`dossier:view.${v}`)} ${vc[v]}` }))} />
@@ -191,7 +196,7 @@ export default function Documents() {
                 {!layout.hasApplications && <Callout tone="info">{t('dossier:groups.baseNote')}</Callout>}
                 {showRequests && (
                   <DocSection id="requests" title={name('requests')} required={null} tone="danger" expanded={expanded.requests ?? true} onToggle={() => setOpen('requests', !(expanded.requests ?? true))}
-                    summary={t('dossier:groups.summary.requests', { count: d.requests.length })}>
+                    summary={<span className="dg-flag dg-flag--danger">{t('dossier:groups.summary.requests', { count: d.requests.length })}</span>}>
                     <ul className="dz-list dg-items">{d.requests.map((r, i) => <RequestItem key={r.request_id} r={r} onUpload={onRequestUpload} primary={i === 0} />)}</ul>
                   </DocSection>
                 )}
@@ -226,8 +231,8 @@ export default function Documents() {
                 <p className="dz-method">{t('page.method')}</p>
               </div>
               <aside className="dg-aside">
-                <DocNavigator layout={layout} requests={d.requests.length} current={current} opened={opened}
-                  onGo={(id) => { if (id !== 'requests' && !groups.some((g) => g.id === id)) setView('all'); go(id); }} onOpenGroup={openGroup} onHideGroup={hideGroup} onAdd={() => setSheet({ preset: null })} />
+                <DocNavigator layout={layout} requests={d.requests.length} todo={vc.todo} current={current} opened={opened}
+                  onGo={jump} onOpenGroup={openGroup} onHideGroup={hideGroup} onAdd={() => setSheet({ preset: null })} />
               </aside>
               {sheet && (
                 <AddSheet open onClose={() => setSheet(null)} layout={layout} opened={opened} preset={sheet.preset}

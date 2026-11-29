@@ -175,7 +175,7 @@ export default function Profile() {
                       {/* The accessible name has to agree with the visible one: this button said "Add" and
                           announced "Edit education", which is the kind of mismatch a sighted reviewer never
                           sees and a screen-reader user hears every time. */}
-                      <Button size="sm" variant={done ? 'ghost' : 'secondary'} onClick={() => setEditing(k)}
+                      <Button size="sm" variant="secondary" onClick={() => setEditing(k)}
                         aria-label={t(done ? 'profile.editSection' : 'profile.addSection', { section: t(`profile.section.${k}`) })}>
                         {done ? t('common:actions.edit') : t('profileV3.add')}
                       </Button>

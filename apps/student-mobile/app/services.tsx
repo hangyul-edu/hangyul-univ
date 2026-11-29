@@ -3,7 +3,7 @@ import {
   AppText, Button, Callout, ErrorState, KeyValue, ListGroup, ListItem, LoadingState, ProgressBar, Screen,
   SectionTitle, StatusText, theme,
 } from '@hangyul/mobile-ui';
-import { PLANS, planPresentationByCode, planText, upgradeOffer, type PlanCode } from '@hangyul/types';
+import { displayCurrencyFor, PLANS, planPresentationByCode, planPrice, planText, upgradeOffer, type PlanCode, type PlanDef } from '@hangyul/types';
 import { formatDate, formatMoney } from '@hangyul/utils';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { ArrowRight, CreditCard, Sparkles } from 'lucide-react-native';
@@ -47,7 +47,10 @@ export default function ServicesScreen() {
   const targetDef = target ? PLANS.find((p) => p.code === target) ?? null : null;
   const offer = owned && target ? upgradeOffer(owned, target) : null;
   // V29: an upgrade has no approved price (owner decision) — the app never prints one. A first purchase is the list price.
-  const amount = targetDef ? formatMoney(targetDef.amount_minor, targetDef.currency, i18n.language, { minor: true }) : '—';
+  // Shown in the reader's price list; the web checkout states the amount for the payment method before any charge.
+  const currency = displayCurrencyFor(i18n.language);
+  const priceText = (p: PlanDef) => formatMoney(planPrice(p, currency), currency, i18n.language, { minor: true });
+  const amount = targetDef ? priceText(targetDef) : '—';
   const copy = targetDef ? (() => { const pres = planPresentationByCode(targetDef.code); return pres ? planText(t, pres) : null; })() : null;
   const eng = plan?.engagement ?? null;
   const ent = plan?.entitlements;
@@ -128,12 +131,13 @@ export default function ServicesScreen() {
               <ListItem
                 key={p.code}
                 title={i18n.language === 'ko' ? p.name_ko : p.name_en}
-                subtitle={formatMoney(p.amount_minor, p.currency, i18n.language, { minor: true })}
-                meta={t('mobile:plan.oneTime')}
+                // With a plan owned there is no approved price for another: a list price here would read as one.
+                subtitle={owned ? undefined : priceText(p)}
+                meta={owned ? undefined : t('mobile:plan.oneTime')}
                 // A choice, not a status: the picked plan reads as selected (tangerine radio + tint), never as a green "done".
                 trailing={<Radio on={p.code === target} />}
                 style={p.code === target ? { backgroundColor: theme.color.selected.bg } : undefined}
-                accessibilityLabel={[i18n.language === 'ko' ? p.name_ko : p.name_en, formatMoney(p.amount_minor, p.currency, i18n.language, { minor: true }),
+                accessibilityLabel={[i18n.language === 'ko' ? p.name_ko : p.name_en, owned ? null : priceText(p),
                   p.code === target ? t('mobile:plan.selected') : null].filter(Boolean).join(', ')}
                 onPress={() => setPicked(p.code)}
                 chevron={false}
@@ -156,14 +160,10 @@ export default function ServicesScreen() {
           ) : (
             <Button label={`${t('mobile:plan.pay')} · ${amount}`} icon={CreditCard} loading={busy} onPress={() => void pay()} fullWidth />
           )}
-          {/* Two sentences, and both are things a student would otherwise find out by surprise: the payment
-              happens in a browser and comes back here, and the card it takes is an overseas card. */}
+          {/* The payment happens in a browser and comes back here; which cards it takes is said there, by the server. */}
           {/* Only when this screen actually sends them to pay: under "Ask the team" they would describe a payment that does not happen. */}
           {offer ? null : (
-            <>
-              <AppText variant="caption">{t('mobile:plan.handoff')}</AppText>
-              <AppText variant="caption">{t('mobile:plan.card')}</AppText>
-            </>
+            <AppText variant="caption">{t('mobile:plan.handoff')}</AppText>
           )}
         </View>
       ) : (

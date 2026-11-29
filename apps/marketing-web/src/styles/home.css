@@ -311,6 +311,33 @@ a.kn-crest:active .kn-crest__img { transform: translateY(0) scale(0.98); }
 
 /* ------------------------------------------------------------------------------------------ the plans */
 
+/* The price-list switch: two quiet words, the one in view in ink on white. It changes print, not what is charged. */
+.kn-currency {
+  display: flex;
+  width: fit-content;
+  margin: clamp(22px, 2.4vw, 30px) auto 0;
+  padding: 3px;
+  border: 1px solid var(--hg-border);
+  border-radius: 999px;
+  background: var(--hg-surface-warm, #f7f4ef);
+}
+.kn-currency__opt {
+  min-height: 44px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--hg-text-secondary);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.kn-currency__opt[aria-checked='true'] { background: #fff; color: var(--hg-text); box-shadow: 0 0 0 1px var(--hg-border-control, #8c867c); }
+.kn-currency__opt:focus-visible { outline: 2px solid var(--hg-focus, var(--hg-primary)); outline-offset: 2px; }
+.kn-currency + .kn-plans { margin-top: clamp(28px, 3vw, 40px); }
+@media (min-width: 1024px) { .kn-currency + .kn-plans { margin-top: 0; } }
+
 .kn-plans {
   position: relative;
   display: grid;

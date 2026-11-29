@@ -327,7 +327,10 @@ export function createApiClient(cfg: ApiClientConfig) {
       // V29: approving returns the order to pay — the add-on is granted only once that order is PAID.
       decideAddOn: (id: string, approve: boolean) => post<{ id: string; status: string; plan: T.StudentPlan | null;
         order: { order_id: string; amount_minor: number; currency: string; status: string; payment_state: T.PaymentState; one_time: true } | null }>(`/me/add-ons/${id}`, { approve }),
-      checkout: (product_code: string, purchase_terms_version?: string) => post<T.OrderResult>('/me/orders', { product_code, purchase_terms_version }),
+      /** The server prices the order. `rail` says how the student means to pay — it decides the price list, and no amount is ever sent. */
+      checkout: (product_code: string, purchase_terms_version?: string,
+        rail: { payment_method_id?: string; payment_method_kind?: T.PaymentMethodKind; currency?: string } = {}) =>
+        post<T.OrderResult>('/me/orders', { product_code, purchase_terms_version, ...rail }),
       cancelOrder: (orderId: string) => post<T.PaymentResult>(`/me/orders/${orderId}/cancel`, {}),
       // ---- payments: the billing-key rail. One-time purchases; a saved method is never charged on a schedule.
       /** Which payment methods can be used (for an order's currency, when given) and the saved ones. No keys. */

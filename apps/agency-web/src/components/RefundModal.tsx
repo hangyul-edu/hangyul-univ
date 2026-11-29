@@ -12,6 +12,7 @@ import { formatMoney } from '@hangyul/utils';
 import { useId, useState } from 'react';
 
 import { REASON_MAX, REASON_MIN, refundable, refundFailure, validateRefund } from '../lib/refund';
+import { orderService } from '../lib/orders';
 import { useT } from './bits';
 
 export type RefundSubmit = (body: { amount_minor: number; reason: string }) => Promise<unknown>;
@@ -55,7 +56,7 @@ export function RefundModal({ order, onClose, submit, onDone }: {
   return (
     <Modal open onClose={busy ? () => undefined : onClose} width={520}
       title={step === 'confirm' ? t('ops.refund.confirmTitle') : t('ops.refund.title')}
-      description={t('ops.refund.for', { student: order.student.full_name, service: order.product_name })}
+      description={t('ops.refund.for', { student: order.student.full_name, service: orderService(t, order) })}
       footer={step === 'form' ? (
         <>
           <Button onClick={onClose}>{t('common:actions.cancel')}</Button>

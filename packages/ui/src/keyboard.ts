@@ -69,7 +69,7 @@ export function installFocusNotObscured(): void {
       const p = getComputedStyle(e).position;
       if (p === 'fixed' || p === 'sticky') return;
     }
-    requestAnimationFrame(() => {
+    const uncover = () => {
       const r = el.getBoundingClientRect();
       if (!r.width && !r.height) return;
       const x = Math.min(Math.max(r.left + r.width / 2, 1), window.innerWidth - 2);
@@ -79,13 +79,20 @@ export function installFocusNotObscured(): void {
       const botY = r.bottom - 2;
       const botPin = botY >= 0 && botY < window.innerHeight ? pinnedAncestor(document.elementFromPoint(x, botY), el) : null;
       const margin = 12;
-      if (topPin) {
-        const cover = topPin.getBoundingClientRect().bottom;
-        if (cover > r.top) window.scrollBy({ top: r.top - cover - margin, behavior: 'auto' });
-      } else if (botPin) {
-        const cover = botPin.getBoundingClientRect().top;
-        if (cover < r.bottom) window.scrollBy({ top: r.bottom - cover + margin, behavior: 'auto' });
+      // Which way to move is the bar's position, not which edge of the control it covers: a floating bar (marketing's pill)
+      // leaves a gap above itself, so a control there is covered at its *bottom* edge by a *top* bar.
+      const pin = topPin ?? botPin;
+      if (!pin) return;
+      const bar = pin.getBoundingClientRect();
+      if ((bar.top + bar.bottom) / 2 < window.innerHeight / 2) {
+        if (bar.bottom > r.top) window.scrollBy({ top: r.top - bar.bottom - margin, behavior: 'instant' });
+      } else if (bar.top < r.bottom) {
+        window.scrollBy({ top: r.bottom - bar.top + margin, behavior: 'instant' });
       }
-    });
+    };
+    requestAnimationFrame(uncover);
+    // Where the page scrolls smoothly (marketing), the browser's own scroll for this focus is still running a frame later
+    // and may end under the bar: look again once it has settled, if focus is still here.
+    window.setTimeout(() => { if (document.activeElement === el) uncover(); }, 420);
   });
 }

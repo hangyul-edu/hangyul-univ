@@ -1,0 +1,19 @@
+# api.univ.talkhangyul.com — automatic TLS; only the API and its health check are public.
+api.univ.talkhangyul.com {
+	encode gzip
+	request_body {
+		max_size 20MB
+	}
+	@public path /api/* /healthz
+	handle @public {
+		reverse_proxy api:8001 {
+			transport http {
+				# A billing approval may take 60 s at the provider.
+				read_timeout 90s
+			}
+		}
+	}
+	handle {
+		respond 404
+	}
+}

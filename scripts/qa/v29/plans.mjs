@@ -40,8 +40,10 @@ const col = (k) => C.map((c) => E(c)[k]);
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 /* ----------------------------------------------------------------------------- MANIFEST: the owner's table */
-check('MANIFEST', M.SERVICE_CATALOG.version === '2026-10-30.v29', `catalogue version ${M.SERVICE_CATALOG.version}`);
-check('MANIFEST', eq(C.map((c) => by[c].amount_minor), [17_900, 34_900, 59_900]) && C.every((c) => by[c].currency === 'USD'), 'prices $179 / $349 / $599 USD, one-time');
+check('MANIFEST', M.SERVICE_CATALOG.version === '2026-11-29.v34', `catalogue version ${M.SERVICE_CATALOG.version}`);
+check('MANIFEST', eq(C.map((c) => by[c].prices.USD), [17_900, 34_900, 59_900]), 'international prices $179 / $349 / $599, one-time');
+check('MANIFEST', eq(C.map((c) => by[c].prices.KRW), [239_000, 469_000, 799_000]), 'domestic prices ₩239,000 / ₩469,000 / ₩799,000, one-time');
+check('MANIFEST', eq([...M.PLAN_CURRENCIES], ['USD', 'KRW']) && C.every((c) => eq(Object.keys(by[c].prices), ['USD', 'KRW'])), 'exactly two price lists, no third currency');
 check('MANIFEST', eq(col('max_recommended_institutions'), [3, 5, 7]), 'recommended institutions 3 / 5 / 7');
 check('MANIFEST', eq(col('max_managed_applications'), [0, 2, 3]), 'managed applications 0 / 2 / 3 (a separate field from recommendations)');
 check('MANIFEST', eq(col('essay_review_rounds'), [0, 2, null]) && eq(col('essay_review_scope'), ['NONE', 'ROUNDS', 'CONTRACTED_DOCUMENTS']),
@@ -83,7 +85,7 @@ if (NO_API) {
     for (const c of C) {
       const p = j.plans.find((x) => x.code === c);
       check('DATABASE', p && eq(p.entitlements, E(c)), `${c}: seeded entitlements === manifest`);
-      check('DATABASE', p && p.price && p.price.amount_minor === by[c].amount_minor && p.price.currency === 'USD', `${c}: seeded price`);
+      check('DATABASE', p && p.price && p.price.amount_minor === by[c].prices.USD && p.price.currency === 'USD' && eq(Object.fromEntries(Object.entries(p.prices ?? {}).map(([k, v]) => [k, v.amount_minor])), by[c].prices), `${c}: seeded prices in both lists`);
     }
     check('API', j.catalog?.version === M.SERVICE_CATALOG.version, `API catalogue ${j.catalog?.version}`);
     check('API', eq((j.add_ons ?? []).map((a) => [a.code, a.pricing]), M.ADD_ONS.map((a) => [a.code, a.pricing])), 'API add-on catalogue === manifest');
@@ -102,7 +104,7 @@ check('SURFACES', /compareCell\(/.test(services) && /planText\(/.test(services),
 check('SURFACES', /planText\(/.test(nativeSvc), 'student native renders the same card lines');
 check('SURFACES', /AllowanceText/.test(agency) && /ADD_ONS/.test(agency) && !/consultation_minutes/.test(agency), 'agency panel reads API usage + the catalogue');
 const hardNumbers = [['marketing', pricing], ['student', services], ['native', nativeSvc], ['agency', agency]]
-  .filter(([, src]) => /(17_?900|34_?900|59_?900|\$1?79\b|\$349|\$599)/.test(src)).map(([n]) => n);
+  .filter(([, src]) => /(17_?900|34_?900|59_?900|\$1?79\b|\$349|\$599|[^_]239[_,]?000|469[_,]?000|799[_,]?000)/.test(src)).map(([n]) => n);
 check('SURFACES', hardNumbers.length === 0, `no surface holds a plan price of its own${hardNumbers.length ? ` (${hardNumbers.join(', ')})` : ''}`);
 
 /* ----------------------------------------------------------------------------- CHECKOUT */
@@ -139,7 +141,7 @@ for (const loc of OFFERED) {
   const aio = digits(get(d, 'v29.pricing.all_in_one.f3') ?? '');
   const pre = digits(get(d, 'v29.pricing.premium.f3') ?? '');
   // "two rounds" may be a grammatical dual rather than a digit (Arabic جولتين / جولتان).
-  const TWO = { ar: /جولت(ين|ان)|مرت(ين|ان)/ };
+  const TWO = { ar: /جولت(ين|ان|[َ-ْ]*ي[َ-ْ]*)|مرت(ين|ان)/ };
   if (aio && !/2/.test(aio) && !(TWO[loc]?.test(aio))) wrong.push(`${loc}: All-in-One editing line has no "2"`);
   if (pre && /\b[1-9]\b/.test(pre)) wrong.push(`${loc}: Premium editing line carries a round count`);
 }

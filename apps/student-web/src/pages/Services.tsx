@@ -27,13 +27,13 @@ import { useApi } from '@hangyul/auth';
 import { BadgeCheck, Check, CreditCard } from '@hangyul/icons';
 import type { PaymentResult } from '@hangyul/types';
 import {
-  ADD_ONS, ADD_ON_BY_CODE, COMPARE_GROUPS, COMPARE_ROWS, PLAN_BY_CODE, SERVICE_NOTES, addOnFor, compareCell, planPresentationByCode, planText, upgradeOffer,
-  type AddOnCode, type AddOnDef, type EntitlementUse, type OrderRow, type PlanCode, type ServiceAddOn, type ServiceNowLine, type ServiceProduct, type StudentPlan,
+  ADD_ONS, ADD_ON_BY_CODE, COMPARE_GROUPS, COMPARE_ROWS, PLAN_BY_CODE, PLAN_CURRENCIES, addOnFor, compareCell, displayCurrencyFor, planPresentationByCode, planText, serviceNotesFor, upgradeOffer,
+  type AddOnCode, type AddOnDef, type EntitlementUse, type OrderRow, type PlanCode, type PlanCurrency, type ServiceAddOn, type ServiceNowLine, type ServiceProduct, type StudentPlan,
 } from '@hangyul/types';
 import { Button, Callout, DesignPreviewPaidEntry, QueryState, SkeletonCard, useToast } from '@hangyul/ui';
 import { formatDate, formatDateTime, formatMoney } from '@hangyul/utils';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 
 import { PageIntro } from '../components/bits';
@@ -41,8 +41,8 @@ import { GateNotice } from '../components/Upgrade';
 import { clearPurchaseReturn, purchaseReturnTarget, rememberAppReturn, rememberPurchaseReturn } from '../lib/apphandoff';
 import { tr, useT } from '../lib/i18n';
 import { readPlanParam } from '../lib/quick';
-import { failureCode, failureKey } from '../lib/billing';
-import { PaymentCheckout, type CheckoutOrder } from '../components/PaymentCheckout';
+import { failureCode, failureKey, onPrivateHost } from '../lib/billing';
+import { PaymentCheckout, type CheckoutOrder, type CheckoutRail, type PlanPrices } from '../components/PaymentCheckout';
 import { PaymentMethods } from '../components/PaymentMethods';
 
 const MARKETING_URL = (import.meta.env.VITE_MARKETING_URL as string | undefined) ?? (import.meta.env.DEV ? 'http://localhost:3100' : '');
@@ -58,15 +58,32 @@ const PAID_STATE_QUERY_KEYS = ['services', 'plan', 'dashboard', 'profile', 'task
 const planName = (t: (k: string, o?: Record<string, unknown>) => string, p: Pick<ServiceProduct, 'code' | 'name_en'>) =>
   tr(t, `services.${p.code}.name`, p.name_en);
 
-function Price({ p }: { p: ServiceProduct }) {
+/** A plan's prices by currency, as the server serves them (a server that predates the won list serves only one). */
+const pricesOf = (p: ServiceProduct): PlanPrices => {
+  const out: PlanPrices = {};
+  for (const c of PLAN_CURRENCIES) {
+    const row = p.prices?.[c] ?? (p.price?.currency === c ? p.price : null);
+    if (row) out[c] = row.amount_minor;
+  }
+  return out;
+};
+/** The price to show in `currency`, or in the one this plan has. */
+const shownPrice = (p: ServiceProduct, currency: PlanCurrency): { currency: PlanCurrency; amount_minor: number } | null => {
+  const all = pricesOf(p);
+  const c = all[currency] !== undefined ? currency : PLAN_CURRENCIES.find((x) => all[x] !== undefined);
+  return c ? { currency: c, amount_minor: all[c]! } : null;
+};
+
+function Price({ p, currency }: { p: ServiceProduct; currency: PlanCurrency }) {
   const { t, locale } = useT();
-  if (!p.price) return null;
+  const price = shownPrice(p, currency);
+  if (!price) return null;
   return (
     <div className="st-price">
       {/* `gap` keeps ₩'s crossbars off the digits; `symbolOnly` is V20 §2 — a headline price shows the
           symbol, not `US$`. The order block and the payment history below keep the full currency, because
           there the reader is checking what they were charged. */}
-      <strong className="hg-num">{formatMoney(p.price.amount_minor, p.price.currency, locale, { minor: true, gap: true, symbolOnly: true })}</strong>
+      <strong className="hg-num">{formatMoney(price.amount_minor, price.currency, locale, { minor: true, gap: true, symbolOnly: true })}</strong>
       <span className="hg-subtle hg-xs">{t('services.oneTime')}</span>
     </div>
   );
@@ -410,18 +427,22 @@ function NowLines({ lines }: { lines: ServiceNowLine[] }) {
  * saved payment method (or adding one on the payment provider's secure page), the amount on the button,
  * and one charge. Hangyul renders no card field.
  */
-export function OrderBlock({ p, benefits, createOrder, onPaid, demo }: {
+export function OrderBlock({ p, benefits, createOrder, onPaid, demo, currency, onCurrency }: {
   p: ServiceProduct;
   /** V22: the plan's approved benefit lines, shown once more where the money is (REPORT §245 L5). */
   benefits?: string[];
   /** Creates the order when the student commits; the server prices it. */
-  createOrder: () => Promise<CheckoutOrder>;
+  createOrder: (rail: CheckoutRail) => Promise<CheckoutOrder>;
+  /** The price list in view. It follows the payment method (`onCurrency`), never the other way round. */
+  currency: PlanCurrency;
+  onCurrency?: (c: PlanCurrency) => void;
   onPaid: (r?: PaymentResult) => void;
   /** Local development only: the demo provider completes an order the moment it is created (refused in production). */
   demo?: { busy: boolean; error: string | null; onPay: () => void } | null;
 }) {
   const { t, locale } = useT();
-  const amount = p.price ? formatMoney(p.price.amount_minor, p.price.currency, locale, { minor: true, gap: true, symbolOnly: true }) : '—';
+  const price = shownPrice(p, currency);
+  const amount = price ? formatMoney(price.amount_minor, price.currency, locale, { minor: true, gap: true, symbolOnly: true }) : '—';
   return (
     <section className="sv16-order sp-order" aria-labelledby="sv16-order-h">
       <h2 className="hg-title-sm" id="sv16-order-h">{t('v16.pay.orderTitle')}</h2>
@@ -455,9 +476,9 @@ export function OrderBlock({ p, benefits, createOrder, onPaid, demo }: {
               {t('billing.payCta', { amount })}
             </Button>
           </>
-        ) : p.price ? (
-          <PaymentCheckout key={p.code} embedded serviceName={planName(t, p)} amountMinor={p.price.amount_minor} currency={p.price.currency}
-            createOrder={createOrder} onPaid={onPaid} />
+        ) : price ? (
+          <PaymentCheckout key={p.code} embedded serviceName={planName(t, p)} amountMinor={price.amount_minor} currency={price.currency}
+            prices={pricesOf(p)} onCurrency={onCurrency} createOrder={createOrder} onPaid={onPaid} />
         ) : null}
         <p className="hg-subtle hg-xs sv22-summary__agree">{t('v22.checkout.agree')}</p>
       </div>
@@ -467,15 +488,15 @@ export function OrderBlock({ p, benefits, createOrder, onPaid, demo }: {
       <div className="sp-order__fine">
         <h3 className="sp-order__label">{t('common:v29.pricing.notes.title')}</h3>
         <ul className="sv29-notes hg-small">
-          {SERVICE_NOTES.filter((k) => k !== 'premiumScope' || p.code === 'PREMIUM').map((k) => <li key={k}>{t(`common:v29.pricing.notes.${k}`)}</li>)}
+          {serviceNotesFor(price?.currency ?? currency).filter((k) => k !== 'premiumScope' || p.code === 'PREMIUM').map((k) => <li key={k}>{t(`common:v29.pricing.notes.${k}`)}</li>)}
         </ul>
       </div>
     </section>
   );
 }
 
-export function PlanCard({ p, owned, preselected, selected, hasPlan, onBuy }: {
-  p: ServiceProduct; owned: boolean; preselected: boolean; selected: boolean; hasPlan: boolean; onBuy: () => void;
+export function PlanCard({ p, owned, preselected, selected, hasPlan, currency, onBuy }: {
+  p: ServiceProduct; owned: boolean; preselected: boolean; selected: boolean; hasPlan: boolean; currency: PlanCurrency; onBuy: () => void;
 }) {
   const { t } = useT();
   const name = planName(t, p);
@@ -497,7 +518,8 @@ export function PlanCard({ p, owned, preselected, selected, hasPlan, onBuy }: {
       data-selected={selected || undefined} aria-labelledby={`plan-${p.code}`}>
       <div className="sv15-plan__head">
         <h3 id={`plan-${p.code}`} className="hg-title-sm">{name}</h3>
-        <Price p={p} />
+        {/* With a plan owned there is no approved price for another one (UPGRADE_POLICY): a list price here would read as one. */}
+        {!hasPlan && <Price p={p} currency={currency} />}
       </div>
       {preselected && !owned && <p className="sv15-plan__chosen hg-xs">{t('v15.services.chosen')}</p>}
       {copy && <p className="sv15-plan__desc hg-small hg-muted">{copy.description}</p>}
@@ -506,9 +528,10 @@ export function PlanCard({ p, owned, preselected, selected, hasPlan, onBuy }: {
         ? <span className="sv3-owned"><BadgeCheck aria-hidden /> {t('v15.services.owned')}</span>
         : selected
           ? <p className="sv16-plan__selected hg-xs"><Check aria-hidden /> {t('v16.pay.selected')}</p>
-          : <Button variant="secondary" onClick={onBuy}>
-              {t(hasPlan ? 'v15.services.upgrade' : 'v15.services.choose', { name })}
-            </Button>}
+          : hasPlan
+            // Changing plans is a conversation, not a purchase, until an upgrade rule exists. The control says so.
+            ? <Link to={`/messages?compose=upgrade:${p.code.toLowerCase()}`} className="hg-btn hg-btn--secondary">{t('v29.services.upgrade.ask')}</Link>
+            : <Button variant="secondary" onClick={onBuy}>{t('v15.services.choose', { name })}</Button>}
     </section>
   );
 }
@@ -541,7 +564,7 @@ function History({ rows }: { rows: OrderRow[] }) {
 /* ------------------------------------------------------------------------------------------ the screen */
 
 export default function Services() {
-  const { t } = useT();
+  const { t, locale } = useT();
   const api = useApi();
   const qc = useQueryClient();
   const toast = useToast();
@@ -610,20 +633,28 @@ export default function Services() {
     }
     setSp((prev) => { const n = new URLSearchParams(prev); n.set('payment', 'done'); return n; }, { replace: true });
   };
-  const createOrder = async (): Promise<CheckoutOrder> => {
+  const createOrder = async (rail: CheckoutRail): Promise<CheckoutOrder> => {
     if (!selected) throw new Error('no_plan');
-    const r = await api.me.checkout(selected.code, purchaseTermsVersion);
+    const r = await api.me.checkout(selected.code, purchaseTermsVersion, rail);
     return { order_id: r.order_id, amount_minor: r.amount_minor, currency: r.currency };
   };
   // Local development only: the demo provider completes the order as it is created. The server refuses the
   // demo provider in production, so this branch cannot be reached there.
   const provider = useQuery({ queryKey: ['payment-options', 'provider'], queryFn: () => api.me.paymentOptions(), staleTime: 5 * 60_000 });
+  // Which price list is in view. Once a payment method is in use, the one it pays in; before that, the only one that
+  // can be paid in, or — with a real choice still open — the reader's. Display only: the server prices the order.
+  const payIn = [...new Set((provider.data?.methods ?? []).filter((m) => m.available).map((m) => m.currency))];
+  const [railCurrency, setRailCurrency] = useState<PlanCurrency | null>(null);
+  const currency: PlanCurrency = railCurrency
+    ?? (payIn.length === 1 ? PLAN_CURRENCIES.find((c) => c === payIn[0]) : undefined)
+    ?? displayCurrencyFor(locale);
+  const onCurrency = useCallback((c: PlanCurrency) => setRailCurrency(c), []);
   const payDemo = async () => {
     if (!selected || busy) return;
     setBusy(true);
     setError(null);
     try {
-      const r = await api.me.checkout(selected.code, purchaseTermsVersion);
+      const r = await api.me.checkout(selected.code, purchaseTermsVersion, { currency: shownPrice(selected, currency)?.currency });
       if (r.status === 'PAID') paid();
     } catch (e) {
       setError(t(failureKey(failureCode(e))));
@@ -677,7 +708,8 @@ export default function Services() {
               && (
                 <OrderBlock
                   p={selected} createOrder={createOrder} onPaid={paid}
-                  demo={provider.data?.provider === 'demo' ? { busy, error, onPay: payDemo } : null}
+                  currency={currency} onCurrency={onCurrency}
+                  demo={provider.data?.provider === 'demo' && onPrivateHost() ? { busy, error, onPay: payDemo } : null}
                   benefits={(() => { const pres = planPresentationByCode(selected.code); return pres ? planText(t, pres).benefits : []; })()}
                 />
               )}
@@ -686,8 +718,8 @@ export default function Services() {
                 <summary>{t('v26.now.otherPlans')}</summary>
                 <div className="sv15-plans" data-owned="">
                   {d.products.map((p) => (
-                    <PlanCard key={p.code} p={p} owned={owned.includes(p.code)} preselected={false} selected={false} hasPlan
-                      onBuy={() => { setPicked(p.code); setError(null); window.scrollTo({ top: 0, behavior: 'smooth' }); }} />
+                    <PlanCard key={p.code} p={p} owned={owned.includes(p.code)} preselected={false} selected={false} hasPlan currency={currency}
+                      onBuy={() => undefined} />
                   ))}
                 </div>
               </details>
@@ -701,6 +733,7 @@ export default function Services() {
                   preselected={!d.plan && chosen === p.code.toLowerCase()}
                   selected={!d.plan && p.code === selectedCode}
                   hasPlan={!!d.plan}
+                  currency={currency}
                   onBuy={() => { setPicked(p.code); setError(null); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
                 />
               ))}

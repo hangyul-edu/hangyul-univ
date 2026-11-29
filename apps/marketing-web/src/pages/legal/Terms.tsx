@@ -49,7 +49,7 @@ export default function Terms() {
     heading: t('v12.terms.definitions.h'),
     body: (
       <dl className="mk-legal__deflist">
-        {['service', 'member', 'support', 'agency', 'university', 'content'].map((k) => (
+        {['service', 'member', 'support', 'university', 'content'].map((k) => (
           <div key={k}>
             <dt>{t(`v12.terms.definitions.${k}.term`)}</dt>
             <dd>{t(`v12.terms.definitions.${k}.def`)}</dd>
@@ -88,7 +88,6 @@ export default function Terms() {
     body: (
       <>
         <p>{t('v12.terms.support.coordination')}</p>
-        <p>{t('v12.terms.support.agency')}</p>
         <p>{t('v12.terms.support.responsible')}</p>
         <p className="mk-legal__key">{t('v12.terms.support.decisions')}</p>
       </>

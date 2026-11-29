@@ -1,6 +1,6 @@
 # Hangyul Univ — Launch Report
 
-> **Current as of 2026-11-22, product-excellence pass** (on top of the exhaustive pass `94641a8d` and owner pass 261119, `docs/owner/개선사항_261119.pdf`). Earlier baselines: owner pass `1a02e262`, final product pass `1e2fba85`, launch pass `e3f0e0f4`. Evidence: [`qa/launch-final/excellence/`](qa/launch-final/excellence/README.md) and [`qa/launch-final/exhaustive/`](qa/launch-final/exhaustive/). This is the current-state launch report. It replaces the
+> **Current as of 2026-11-29, final pre-launch pass** (on top of the 2026-11-22 product-excellence pass, the exhaustive pass `94641a8d` and owner pass 261119, `docs/owner/개선사항_261119.pdf`). Earlier baselines: owner pass `1a02e262`, final product pass `1e2fba85`, launch pass `e3f0e0f4`. Evidence: [`qa/launch-final/excellence/`](qa/launch-final/excellence/README.md) and [`qa/launch-final/exhaustive/`](qa/launch-final/exhaustive/). This is the current-state launch report. It replaces the
 > 20,000-line version-by-version record (V1–V32), which remains in git history
 > (`git log -- docs/REPORT.md`; last full version at commit `fd2f4ba7`). Everything in this file is meant to be true
 > today; when something changes, edit the statement instead of appending a dated section.
@@ -78,10 +78,10 @@ service-unavailable state with Retry — never fabricated data or a transport er
 
 ## 3. Current service model
 
-**Plans** (one-time, USD, never a subscription; catalogue `2026-10-30.v29`; source of truth
+**Plans** (one-time, never a subscription; two fixed price lists, catalogue `2026-11-29.v34`; source of truth
 `packages/types/src/plans.ts` → `shared/plans.json`; contract in [SERVICE_CATALOG.md](SERVICE_CATALOG.md)):
 
-| | Basic $179 | All-in-One $349 (core) | Premium $599 |
+| | Basic $179 · ₩239,000 | All-in-One $349 · ₩469,000 (core) | Premium $599 · ₩799,000 |
 |---|---|---|---|
 | Consultation support window | 1 day | 3 days | contracted term |
 | Universities recommended | up to 3 | up to 5 | up to 7 |
@@ -107,7 +107,7 @@ service-unavailable state with Retry — never fabricated data or a transport er
 
 **Payments — billing key only (owner decision).** Every purchase is a **one-time** payment: the student chooses a
 saved payment method or registers one on Toss's hosted page (Hangyul never sees card data), the server issues and
-AES-256-GCM-seals the billing key (**this charges and activates nothing**), the student confirms "Pay $349 · one-time
+AES-256-GCM-seals the billing key (**this charges and activates nothing**), the student confirms "Pay ₩469,000" (or "$349") "· one-time
 payment", and the server charges that key **once** for the server-priced order. No subscription, no renewal, no
 scheduler, no ordinary-payment fallback — the old 결제창 and key-in routes were removed. Exactly-once is enforced by an
 order row lock, a durable CHARGING state before the call, per-attempt idempotency keys and a provider lookup before any
@@ -168,6 +168,22 @@ Public rule: a public surface renders only what can be verified — the fact, th
 nothing; research states stay internal (FRONTEND_CONVENTIONS › Unknown facts; `npm run qa:customer-copy`).
 
 ## 5. Current UI/UX state
+
+**Final pre-launch pass (2026-11-29).** What changed for users and operators:
+
+- **Two price lists, one checkout.** Korean card / Toss Pay / Naver Pay pay ₩239,000 / ₩469,000 / ₩799,000, international methods
+  $179 / $349 / $599. The method decides; amount, button, consent and notes change together; the receipt states plan, amount,
+  currency, method, date and order number. Marketing shows one list (won for Korean) with a small `$ USD / ₩ KRW` switch.
+- **Double-charge and free-plan holes closed.** Two tabs could hold and pay two different plan orders; a provider amount mismatch
+  could be charged again; a 5xx was reported as "not charged"; a development server published through the tunnel would have
+  activated plans through the demo provider. All four are fixed and tested.
+- **Documents** (web and native): missing and correction-needed rows dominate with words, icon and colour; the correction action
+  is the primary button.
+- **Ask the team** links open a message addressed to the question (they landed on the list and lost it); a message list opens its
+  newest conversation on wide screens; plan cards with a plan owned carry no price and no buy button.
+- Marketing Basic/Premium buttons have an edge again; plan-card headings align; the Student university breadcrumb, Operations
+  payment rows and refund dialog name things in the reader's language (an add-on order is no longer shown as its plan).
+- Native (from the release session): in-app account deletion, privacy manifests, target API 36, tab-label clipping fix.
 
 **Product-excellence pass (2026-11-22).** The question was "should the user need to see this at all?". Nothing was
 added for its own sake; six screens lost or folded secondary content and the rest of the changes remove repetition.
@@ -358,6 +374,27 @@ locales' console namespaces are 17–35 % complete).
 
 ## 8. Final launch QA
 
+### Final pre-launch pass (2026-11-29)
+
+Signed-in screens in Design Preview on production builds; journeys and payments against the real API on an isolated stack
+(provider mocked). Nothing in this table is a live payment.
+
+| Area | Result |
+|---|---|
+| API (PostgreSQL 14 + Redis 6) | ruff PASS; pytest **749 passed, 13 skipped, 0 failed** (poppler present; without it five document-text tests fail on this machine). Payments: `test_v33_billing.py` + `test_v35_krw_prices.py` (price lists, tampering, double click, two tabs, stale order, lost response, 5xx, mismatch, refund in won, demo-provider guard, KRW migration up/down/up) |
+| `qa:plans-v29 --no-api` | 41 pass, 0 fail, 1 skip (live API) |
+| End-to-end, isolated real stack | 50 tests over lifecycle, tenancy, contract, Student / Operations / University journeys, message hand-off, failure conditions, auth entry: PASS (3 specs pinned to the previous UI were updated) |
+| Responsive (`matrix.mjs`, 12 widths 320–1920, all four products) | 0 page-level overflow; 125/150/200 % zoom, ko·vi·ja·zh-Hans·ru·ar, dark device: PASS; Student + Operations re-run at 320/360/390 after the tab-bar change: 288 loads, 0 |
+| Student scroll gate (320/390/768/1440 + drawers) | 5/5 |
+| Overlays / body lock | Student 70, Operations 104, University 54 route runs: **0 problems** |
+| WCAG 2.2 focus + axe A/AA | focus sweep found 1 obscured control (marketing, Shift+Tab): the shared focus keeper moved the page the wrong way for a floating top bar; fixed, re-run **0 obscured**; axe 0 serious/critical |
+| Language leak · customer copy · source/bundle leak · secret scan · security scan · CSP · Channel Talk isolation · preview-off | PASS (0 leaks; Channel Talk only in Marketing) |
+| Unit / typecheck / i18n | PASS (Student web 205, Marketing 94, Operations 64, University 72, Student native 23) |
+| Native | Student/Operations/University typecheck; Student Android + iOS, Operations and University Android JS bundles export. **Store binaries not built**: no EAS login, Android SDK or Xcode here |
+| Core Web Vitals (lab, 4× CPU) | Marketing home LCP 2.48 s (390) / 2.72 s (1440), directory 2.17 s (390), CLS 0 — no regression against 2026-11-22 (2.48 / 2.90) |
+| `release:payment-gate` | FAIL on configuration only (no live keys, no production host, tunnel rewrites, no verified capability) — correct |
+| Identity on the connected API | `captcha.required: false` (Turnstile off); OTP delivery mode `providers`; the development OTP peek answers 404. Live SendGrid/Twilio delivery not run: it needs a real recipient |
+
 ### Product-excellence pass (2026-11-22)
 
 Evidence: [`qa/launch-final/excellence/`](qa/launch-final/excellence/README.md) (task map and counts, scorecard, screens,
@@ -504,17 +541,17 @@ Full list with owners: [ROADMAP.md](ROADMAP.md).
 |---|---|---|
 | 1 | No durable production API host: `/api` reaches a server reporting `HG_ENV=development` through an ngrok tunnel; `api.univ.talkhangyul.com` fails TLS (both measured 2026-11-28) | Infrastructure |
 | 3 | ~~Design Preview flag ON~~ — **off since 2026-11-28**; `release:preview-gate -- --launch --bundles off` passes | Done |
-| 4 | Live payments (re-measured 2026-11-28): billing-key rail built and tested (49 tests), **nothing live**. Korean card: IMPLEMENTED, TEST ONLY (KRW MID vs USD-only catalogue). International card, Toss Pay, Naver Pay: `PROVIDER_CONTRACT_BLOCKED` (Toss billing is Korean cards only; easy-pay billing needs Toss screening). Toss policy restricts billing to subscription services — the one-time-by-billing-key model needs Toss's acceptance. No live credentials on a measured host; `release:payment-gate` FAIL; refund schedule and upgrade rule undecided — [`payments/BILLING.md`](payments/BILLING.md) §6–7 | Owner / Toss |
+| 4 | Live payments (2026-11-29): four methods implemented with KRW and USD price lists; **nothing live**. No live credentials and no production payment host are reachable; no real charge was made. International card: Toss documents no foreign-card billing. `release:payment-gate` FAILs on configuration only. Refund schedule, upgrade rule and KRW add-on prices undecided — [`payments/BILLING.md`](payments/BILLING.md) §6–7 | Owner / Toss |
 | 5 | Identity: **Turnstile is not configured on the connected API** (`/auth/signup/config` → `captcha.required: false`, 2026-11-28), so sign-up has no bot protection; OTP `delivery_mode` is `providers`, but live SendGrid/Twilio delivery was not re-verified (it needs a real recipient) | Owner |
 | 6 | Legal: ten company identity fields, counsel review, retention periods | Owner / counsel |
 | 7 | Independent penetration test | Owner |
 | 8 | iOS not built; Android to be rebuilt with the Play upload key | Owner |
 | 9 | No human native-speaker review of any language; no usability sessions | People |
-| 11 | Privacy policy and terms still describe a "partner agency" receiving data (10 keys under `marketing.v12.privacy.*` / `v12.terms.*`, all locales) — legal text was not edited; needs counsel sign-off to match the direct-operation model | Owner / counsel |
+| 11 | Partner-agency statements removed from the rendered Terms/Privacy (2026-11-29; ko and en corrected); four privacy sentences in 33 translations still say "agency" and need counsel ([LEGAL.md](LEGAL.md) L12b) | Owner / counsel |
 | 12 | Real-account journeys against the **connected** API were not run (no staff/student credentials for the owner's database; a real sign-up sends live e-mail and SMS) — the same journeys pass on the isolated stack (§8). Native apps were not run on an emulator or device: this machine has no KVM, Android SDK or Xcode | Owner (host) / device |
 | 10 | 176 institutions without verified rules; 259 without an own photograph; no recorded university agreement | Data / partnerships |
 
-Could not be verified from this workspace (2026-11-28): live SendGrid/Twilio delivery (needs a real recipient), any
+Could not be verified from this workspace (2026-11-29): live SendGrid/Twilio delivery (needs a real recipient), any
 live payment (needs an owner-approved real transaction on a production payment host), current Android build state.
 
 ## 10. Changelog summary
