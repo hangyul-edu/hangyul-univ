@@ -392,6 +392,7 @@ Signed-in screens in Design Preview on production builds; journeys and payments 
 | Unit / typecheck / i18n | PASS (Student web 205, Marketing 94, Operations 64, University 72, Student native 23) |
 | Native | Student/Operations/University typecheck; Student Android + iOS, Operations and University Android JS bundles export. **Store binaries not built**: no EAS login, Android SDK or Xcode here |
 | Core Web Vitals (lab, 4× CPU) | Marketing home LCP 2.48 s (390) / 2.72 s (1440), directory 2.17 s (390), CLS 0 — no regression against 2026-11-22 (2.48 / 2.90) |
+| Production (Vercel, 2026-11-29) | Release commit `e067424f` served on all four domains (`/build-info.json`); `smoke.mjs` 0 failures; Marketing prices and switch correct in ko/en at 320/390/1440 (₩239,000 / ₩469,000 / ₩799,000, $179 / $349 / $599), no overflow, no page error; no preview/demo entry on any login; Channel Talk on Marketing only; **all 425 live university pages rendered (ko, 390): 0 research-state wording, 0 overflow, 0 page errors**. The API behind them is still the tunnelled development host running the previous server code until the owner updates it |
 | `release:payment-gate` | FAIL on configuration only (no live keys, no production host, tunnel rewrites, no verified capability) — correct |
 | Identity on the connected API | `captcha.required: false` (Turnstile off); OTP delivery mode `providers`; the development OTP peek answers 404. Live SendGrid/Twilio delivery not run: it needs a real recipient |
 

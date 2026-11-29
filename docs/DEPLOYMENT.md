@@ -23,6 +23,10 @@ The commit each domain serves is in `/build-info.json`; the last verified releas
 API host and a seeded programme catalogue are open launch blockers. It is neither "API deferred/unavailable" nor
 "production API fully live".
 
+**The API host must be updated by hand.** Vercel deploys the web apps only. On the API host: pull, `npm run db:migrate` (head
+`v35krwprices01`), restart API and worker. Until then the new web apps work against the previous API (they show and sell only
+the price list the API serves, and never draw the demo-payment button on a public host).
+
 Verified responses through `https://app.univ.talkhangyul.com`:
 
 | Request | Result |
