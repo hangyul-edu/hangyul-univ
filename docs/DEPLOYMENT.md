@@ -54,7 +54,8 @@ if stale — do not hand-edit).
 
 Routing order: a real file in `dist/` → `/api/:path*` rewrite → SPA fallback to `/index.html` (never for `/assets/*`
 or `/data/*`). Headers: per-app CSP from `infra/csp.json`, HSTS, `nosniff`, `X-Frame-Options: DENY`, Referrer-Policy,
-COOP, Permissions-Policy; HTML and `/build-info.json` are not cached, hashed assets are immutable. No service worker.
+COOP, Permissions-Policy. Marketing's CSP alone also permits Channel Talk and its Instagram-feed media
+(`https://*.cdninstagram.com` in `img-src` / `media-src`). HTML and `/build-info.json` are not cached, hashed assets are immutable. No service worker.
 
 ## 3. The `/api` rewrite and the ngrok tunnel
 

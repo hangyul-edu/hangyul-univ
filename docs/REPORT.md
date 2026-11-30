@@ -347,7 +347,7 @@ Implemented and tested in the repository ([SECURITY.md](SECURITY.md)):
 - Test sign-in and the paid-state bypass were removed in V32 (commit `dd552834`): no test sign-in, persona picker,
   bypass endpoint or build switch exists; the leak gate scans source, current docs and production bundles.
 - Design Preview is client-side only and has no server counterpart.
-- Channel Talk (public customer support) runs on the marketing site only, booted anonymously. Its CSP hosts are exact and live in `infra/csp.json` (see SECURITY.md › Privacy).
+- Channel Talk (public customer support) runs on the marketing site only, booted anonymously. Its CSP hosts live in `infra/csp.json` (Marketing only) and include the Instagram CDN (`https://*.cdninstagram.com`, images and video) for the messenger's Instagram feed (see SECURITY.md › Privacy).
 
 Not true of the currently connected environment: the API behind the tunnel runs a **development configuration on a
 personal machine**, so production-only enforcement (real secrets, S3, ClamAV, mandatory staff MFA, TLS at the API
