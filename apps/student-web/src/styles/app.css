@@ -2216,6 +2216,8 @@ body { background: var(--hg-bg); }
 .st-verify__who { flex: 1 1 auto; min-width: 0; display: grid; gap: 2px; }
 .st-verify__value { font-weight: var(--hg-weight-semibold); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .st-verify__target > .hg-btn--link { flex: none; min-block-size: 44px; padding-inline: 4px; }
+/* Phones: the address needs the width more than the decorative glyph does. */
+@media (max-width: 480px) { .st-verify__icon { display: none; } .st-verify__target { padding-inline: var(--hg-space-3); } }
 .st-verify__code { display: grid; gap: var(--hg-space-2); }
 .st-verify__status { margin: 0 0 var(--hg-space-1); color: var(--hg-text-secondary); line-height: 1.5; }
 .st-verify__status svg { color: var(--hg-status-success-fg); vertical-align: -2px; }

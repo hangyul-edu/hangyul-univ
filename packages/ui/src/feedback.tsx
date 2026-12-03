@@ -113,7 +113,11 @@ export function useFormFields<V extends Record<string, unknown>>(values: V, vali
   return { errors, error, status, touch, submit, reset, submitted, isValid: order.every((k) => !errors[k]) };
 }
 
-/** Wall clock that ticks once a second while `active` (countdowns); otherwise frozen, so idle forms do not re-render. */
+/**
+ * Wall clock that ticks once a second while `active` (countdowns). When idle it does not tick, so idle forms do not
+ * re-render — but every render still reads the real time: a frozen tick would make a state that arrives while idle
+ * (e.g. "undelivered, you can send again now") compare against the past and leave its button disabled at "00:01".
+ */
 export function useNow(active: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -122,5 +126,5 @@ export function useNow(active: boolean): number {
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
   }, [active]);
-  return now;
+  return active ? now : Date.now();
 }

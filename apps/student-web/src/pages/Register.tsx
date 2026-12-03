@@ -434,7 +434,9 @@ function RegisterFlow() {
         <div className="st-verify__target">
           <span className="st-verify__icon" aria-hidden>{ch === 'EMAIL' ? <Mail size={18} /> : <Smartphone size={18} />}</span>
           <div className="st-verify__who">
-            <div className="st-verify__value" dir="ltr">{displayTarget}</div>
+            <div className="st-verify__value" dir="ltr">{ch === 'EMAIL' && displayTarget?.includes('@')
+              ? <>{displayTarget.slice(0, displayTarget.indexOf('@'))}<wbr />{displayTarget.slice(displayTarget.indexOf('@'))}</>
+              : displayTarget}</div>
             <div className="hg-small hg-muted">{t(`common:verify.${ch === 'EMAIL' ? 'emailIntro' : 'phoneIntro'}`)}</div>
           </div>
           <button type="button" className="hg-btn hg-btn--link hg-small" onClick={() => editField(ch === 'EMAIL' ? 'email' : 'phone_local')}>{t('common:verify.change')}</button>

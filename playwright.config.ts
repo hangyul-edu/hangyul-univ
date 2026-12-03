@@ -19,7 +19,9 @@ export default defineConfig({
     { name: 'desktop', use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } }, testIgnore: /responsive\.spec\.ts/ },
     { name: 'mobile', use: { ...devices['Pixel 7'], viewport: { width: 390, height: 844 } }, testMatch: /responsive\.spec\.ts/ },
   ],
-  webServer: {
+  // The isolated stack (scripts/qa/e2e-run.mjs sets HG_E2E_API) brings its own API and builds: never start or depend on
+  // the development stack then — a run used to fail whenever nothing happened to be listening on :8001.
+  webServer: process.env.HG_E2E_API ? undefined : {
     command: 'npm run dev',
     url: 'http://localhost:8001/healthz',
     reuseExistingServer: true,

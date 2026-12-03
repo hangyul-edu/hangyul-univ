@@ -352,7 +352,14 @@ Evidence:
 
 - API: `server/tests/test_identity_delivery.py`.
 - Unit: `apps/student-web/src/lib/identity-ux.test.ts` (47) and native `src/signup` (17).
-- Browser: `e2e/verification-ux.spec.ts` (owner cases A–F), screenshots in `qa/launch-final/premium-errors/shots/`.
+- Browser: `e2e/verification-ux.spec.ts` (owner cases A–F): **17/17 on the isolated stack** (2026-12-03). Screenshots
+  are in `qa/launch-final/premium-errors/shots/`. The shared sign-up helper, rewritten for the sequential flow, also
+  completes `v5-flow-a`'s registration.
+- Found and fixed by these tests:
+  - A click on the next field right after typing the e-mail was lost, because the success line appeared on blur and
+    moved the control. Message lines are now reserved.
+  - After a late "undelivered", the resend button stayed disabled at "재전송 00:01", because the idle clock was frozen.
+    The idle clock now reads the real time.
 - Copy: the new strings are in all 21 selectable student locales (AI-translated, not human-reviewed).
 
 ## 6. Current security
