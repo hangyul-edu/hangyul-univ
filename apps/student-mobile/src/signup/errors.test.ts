@@ -11,9 +11,10 @@ describe('server error → localised message key (no raw codes, no provider text
     expect(mapSignupError(api(502, { code: 'DELIVERY_FAILED', channel: 'SMS' })).key).toBe('signup.err.deliveryFailed');
     // V27: with a reason, the message is specific and carries the resend time.
     const m = mapSignupError(api(502, { code: 'DELIVERY_FAILED', channel: 'SMS', reason: 'REGION_UNSUPPORTED' }));
-    expect(m.key).toBe('signup.err.delivery.REGION_UNSUPPORTED.sms');
+    expect(m.key).toBe('common:verify.delivery.REGION_UNSUPPORTED.sms');
     const u = mapSignupError(api(502, { code: 'DELIVERY_FAILED', channel: 'EMAIL', reason: 'UNREACHABLE', retry_after: 30 }));
-    expect(u).toMatchObject({ key: 'signup.err.delivery.UNREACHABLE.email', retryAfter: 30, params: { seconds: 30 } });
+    expect(u).toMatchObject({ key: 'common:verify.delivery.UNREACHABLE.email', retryAfter: 30, params: { seconds: 30 } });
+    expect(mapSignupError({ status: 0, body: undefined }).key).toBe('signup.err.network');
     expect(mapSignupError(api(400, { code: 'CONSENT_REQUIRED', keys: ['CROSS_BORDER_VERIFICATION'] }))).toMatchObject({ key: 'signup.err.consentRequired', keys: ['CROSS_BORDER_VERIFICATION'] });
     expect(mapSignupError(api(503, { code: 'CAPTCHA_NOT_CONFIGURED' })).key).toBe('signup.err.captchaUnavailable');
     expect(mapSignupError(api(400, { code: 'SIGNUP_SESSION_EXPIRED' })).key).toBe('signup.err.sessionExpired');

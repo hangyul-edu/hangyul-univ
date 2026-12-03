@@ -405,6 +405,34 @@ def verification_verify(body: VerificationVerifyIn, request: Request, db: Sessio
     return {"verified": True, "channel": ch.channel, "proof": verification.mint_proof(ch), "proof_expires_in": get_settings().otp_proof_ttl_seconds}
 
 
+@router.get("/verification/{challenge_id}/status")
+def verification_status(challenge_id: str, request: Request, db: Session = Depends(get_db),
+                        x_signup_session: str | None = Header(default=None), authorization: str | None = Header(default=None)):
+    """Server truth for one challenge the caller started: delivery state (an SMS the carrier later refused becomes
+    `failed` with a reason), absolute expiry and resend times, and whether it is verified. Sign-up challenges are read
+    with the same signup session that issued them; contact-change challenges with the signed-in account. Anything
+    else answers 404, so the route cannot be used to probe other people's codes."""
+    from app.models import VerificationChallenge
+
+    try:
+        cid = uuid.UUID(challenge_id)
+    except ValueError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "NOT_FOUND"})
+    ch = db.get(VerificationChallenge, cid)
+    owned = False
+    if ch is not None and ch.signup_session_hash and x_signup_session:
+        sess = require_signup_session(request, x_signup_session)
+        owned = sess["_hash"] == ch.signup_session_hash
+    elif ch is not None and ch.user_id and authorization:
+        owned = get_principal(request, db, authorization).id == ch.user_id
+    if not owned:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "NOT_FOUND"})
+    verification.refresh_delivery(db, ch)
+    out = verification.public_state(ch, include_proof=bool(ch.signup_session_hash))
+    db.commit()
+    return out
+
+
 @router.get("/verification/peek/{challenge_id}")
 def verification_peek(challenge_id: str):
     """Development/test only: the code just issued, so a local sign-up and the e2e suite can complete without a

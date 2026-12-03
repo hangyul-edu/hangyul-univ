@@ -119,13 +119,18 @@ async def security_headers(request: Request, call_next):
 
 @app.exception_handler(Exception)
 async def unhandled(request: Request, exc: Exception):
-    log.exception("Unhandled error on %s %s", request.method, request.url.path)
-    # V29: every 5xx is an operational event (no request body, no query string — paths only).
+    from app.core.support import new_reference
+
+    ref = new_reference()
+    log.exception("Unhandled error on %s %s support_reference=%s", request.method, request.url.path, ref)
+    # V29: every 5xx is an operational event (no request body, no query string — paths only). The support reference
+    # the customer sees is stored with it, so support can find this record from a screenshot.
     from app.services import monitoring
 
     monitoring.record("API_5XX", f"{request.method} {request.url.path}", f"{type(exc).__name__} on {request.method} {request.url.path}",
-                      detail={"exception": type(exc).__name__})
-    return JSONResponse(status_code=500, content={"detail": "Something went wrong on our side. Please try again."})
+                      detail={"exception": type(exc).__name__, "support_reference": ref})
+    return JSONResponse(status_code=500, content={"detail": {"code": "SERVER_ERROR", "message": "Something went wrong on our side. Please try again.",
+                                                             "support_reference": ref}})
 
 
 PREFIX = "/api/v1"

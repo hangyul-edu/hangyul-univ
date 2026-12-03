@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { bothVerified, codeExpired, emptyChannel, expiresSeconds, initialState, missingRequired, nextStepAfterAccount, passwordMatch, persistable, reduce, resendSeconds, type SignupState } from './state';
+import { bothVerified, mmss, nextVerifyStep, codeExpired, emptyChannel, expiresSeconds, initialState, missingRequired, nextStepAfterAccount, passwordMatch, persistable, reduce, resendSeconds, type SignupState } from './state';
 
 const sent = (s: SignupState, channel: 'email' | 'sms', now = 1_000_000) =>
   reduce(s, { type: 'chan-sent', channel, challengeId: `c-${channel}`, expiresIn: 300, resendIn: 60, targetMasked: 'x', delivery: 'sent', now });
@@ -23,7 +23,7 @@ describe('sign-up state machine', () => {
   });
 
   it('goes to the CAPTCHA step only when the server requires one', () => {
-    expect(nextStepAfterAccount(false)).toBe('verify');
+    expect(nextStepAfterAccount(false)).toBe('email');
     expect(nextStepAfterAccount(true)).toBe('challenge');
   });
 
@@ -56,11 +56,13 @@ describe('sign-up state machine', () => {
     let s = reduce(sent(initialState(), 'email'), { type: 'chan-verified', channel: 'email', proof: 'p' });
     s = reduce(s, { type: 'step', step: 'consent' });
     s = reduce(s, { type: 'back' });
-    expect(s.step).toBe('verify');
+    expect(s.step).toBe('phone');
     expect(s.email.proof).toBe('p');
     s = reduce(s, { type: 'back' });
+    expect(s.step).toBe('email');
+    s = reduce(s, { type: 'back' });
     expect(s.step).toBe('account');
-    s = reduce({ ...s, captchaRequired: true, step: 'verify' }, { type: 'back' });
+    s = reduce({ ...s, captchaRequired: true, step: 'email' }, { type: 'back' });
     expect(s.step).toBe('challenge');
   });
 
@@ -93,13 +95,42 @@ describe('sign-up state machine', () => {
     expect(emptyChannel().proof).toBeNull();
   });
 
-  it('a lost signup session resets to the account step and clears both channels', () => {
+  it('a lost signup session returns to the account step, drops unverified challenges and keeps completed verifications', () => {
     let s = reduce(initialState(), { type: 'session', token: 'S', expiresIn: 10 });
-    s = reduce(sent(s, 'email'), { type: 'step', step: 'verify' });
+    s = reduce(sent(s, 'email'), { type: 'chan-verified', channel: 'email', proof: 'P' });
+    s = reduce(sent(s, 'sms'), { type: 'step', step: 'phone' });
     s = reduce(s, { type: 'session-expired' });
     expect(s.step).toBe('account');
     expect(s.session).toBeNull();
-    expect(s.email.challengeId).toBeNull();
+    expect(s.email.proof).toBe('P');
+    expect(s.sms.challengeId).toBeNull();
     expect(s.formError?.key).toBe('signup.err.sessionExpired');
+  });
+
+  it('is sequential: e-mail first, then mobile; verified channels are skipped', () => {
+    let s = initialState();
+    expect(nextVerifyStep(s)).toBe('email');
+    s = reduce(sent(s, 'email'), { type: 'chan-verified', channel: 'email', proof: 'p' });
+    expect(nextVerifyStep(s)).toBe('phone');
+    expect(s.sms.challengeId).toBeNull(); // verifying the e-mail sends nothing to the phone
+    s = reduce(sent(s, 'sms'), { type: 'chan-verified', channel: 'sms', proof: 'q' });
+    expect(nextVerifyStep(s)).toBe('consent');
+  });
+
+  it('a refused or undelivered send has no validity countdown and keeps everything else', () => {
+    let s = reduce(sent(initialState(), 'email'), { type: 'chan-verified', channel: 'email', proof: 'p' });
+    s = reduce(s, { type: 'account', patch: { phoneLocal: '0912345678' } });
+    s = reduce(sent(s, 'sms', 1_000_000), { type: 'chan-failed', channel: 'sms', now: 1_010_000, failure: { key: 'common:verify.delivery.RECIPIENT_UNREACHABLE.sms', reason: 'RECIPIENT_UNREACHABLE', retryable: true, reference: 'HG-ABC234', undelivered: true, fixValue: false } });
+    expect(s.sms.state).toBe('failed');
+    expect(s.sms.expiresAt).toBeNull();
+    expect(resendSeconds(s.sms, 1_010_000)).toBe(0);
+    expect(s.email.proof).toBe('p');
+    expect(s.account.phoneLocal).toBe('0912345678');
+  });
+
+  it('formats both clocks as mm:ss', () => {
+    expect(mmss(299)).toBe('04:59');
+    expect(mmss(59)).toBe('00:59');
+    expect(mmss(-3)).toBe('00:00');
   });
 });

@@ -36,7 +36,7 @@ class SendResult:
 
 TWILIO_STATUS_MAP = {
     "accepted": "QUEUED", "scheduled": "QUEUED", "queued": "QUEUED", "sending": "QUEUED",
-    "sent": "SENT", "delivered": "DELIVERED",
+    "sent": "SENT", "delivered": "DELIVERED", "read": "DELIVERED",
     "undelivered": "UNDELIVERED", "failed": "FAILED", "canceled": "FAILED",
 }
 
@@ -66,6 +66,30 @@ def send_sms(*, to_e164: str, body: str, status_callback: str | None = None) -> 
         log.warning("twilio refused: http=%s code=%s", r.status_code, code)
         raise SmsError(f"SMS_PROVIDER_{code}")
     return SendResult("twilio", body_json.get("sid"), TWILIO_STATUS_MAP.get(str(body_json.get("status")), "QUEUED"))
+
+
+def fetch_status(message_sid: str) -> tuple[str, str | None] | None:
+    """Ask Twilio for one message's current status: (Hangyul status, Twilio ErrorCode or None), or None when it cannot
+    be read. This is the fallback that keeps the sign-up screen truthful when no status callback reaches us (a host
+    without `HG_PUBLIC_API_ORIGIN`, a dropped callback): an accepted request is not a delivered text."""
+    s = get_settings()
+    if not s.twilio_configured or not message_sid:
+        return None
+    url = f"{s.twilio_api_base}/2010-04-01/Accounts/{s.twilio_account_sid}/Messages/{message_sid}.json"
+    try:
+        r = httpx.get(url, auth=(s.twilio_api_key_sid or "", s.twilio_api_key_secret or ""), timeout=5.0)
+        if r.status_code != 200:
+            log.warning("twilio status lookup refused: http=%s", r.status_code)
+            return None
+        data = r.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        log.warning("twilio status lookup failed: %s", exc.__class__.__name__)
+        return None
+    st = TWILIO_STATUS_MAP.get(str(data.get("status") or "").lower())
+    if not st:
+        return None
+    code = data.get("error_code")
+    return st, (str(code) if code not in (None, "", 0) else None)
 
 
 def validate_callback(url: str, form: dict, signature: str | None) -> bool:

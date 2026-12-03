@@ -36,7 +36,7 @@ function CreateAward({ contracts, onClose }: { contracts: Partnership[]; onClose
   const [appId, setAppId] = useState('');
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [tried, setTried] = useState(false);
   const pool = pools.find((p) => p.id === poolId);
   const available = pool ? poolAvailable(pool) : 0;
   const app = offered.data?.items.find((a) => a.id === appId);
@@ -50,15 +50,20 @@ function CreateAward({ contracts, onClose }: { contracts: Partnership[]; onClose
     },
     onError: (e) => toast.error(errorText(e)),
   });
-  const submit = () => {
+  // Derived from the current values after the first attempt: a corrected amount clears its error at once.
+  const check = () => {
     const e: Record<string, string> = {};
     if (!poolId) e.pool = 'validation.required';
     if (!app?.student) e.app = 'validation.required';
     const n = Number(amount);
     if (!amount || !Number.isFinite(n) || n <= 0) e.amount = 'validation.required';
     else if (n > available) e.amount = t('university:scholarships.overBudget', { available: formatMoney(available, 'KRW', locale) });
-    setErrors(e);
-    if (!Object.keys(e).length) m.mutate();
+    return e;
+  };
+  const errors: Record<string, string> = tried ? check() : {};
+  const submit = () => {
+    setTried(true);
+    if (!Object.keys(check()).length) m.mutate();
   };
   return (
     <Modal open onClose={onClose} title={t('university:scholarships.createTitle')} description={t('university:scholarships.createDesc')}

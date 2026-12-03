@@ -14,6 +14,7 @@ import { LocaleSelector, setLocaleSelectorSurface } from './locale-selector';
 import { ToastProvider } from './overlays';
 import { Button, Callout, Field, Input, Skeleton } from './primitives';
 import { PasswordInput } from './identity';
+import { isValidEmail } from '@hangyul/validation/src/email'; // zod-free: keeps zod out of every app's entry chunk
 
 function applyDocumentLocale(code: string) {
   document.documentElement.lang = code;
@@ -236,24 +237,32 @@ function LoginForm({ product, title, subtitle, aside, footer, afterLogin = '/' }
   const loc = useLocation();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  // Errors are derived from the current values (2026-12-03): shown after blur or a submit attempt, and gone the moment the
+  // value is corrected — never left over from the previous submit.
+  const [touched, setTouched] = useState<{ email?: boolean; password?: boolean }>({});
+  const [submitted, setSubmitted] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // V10: the marketing site now sends people here with `?next=<student path>` so a personalised action resumes
   // after sign-in. `next` arrives from a URL, so only an in-app absolute path is accepted — anything else
   // (`//evil.com`, `https://…`, a backslash form) falls back to the app's own landing route.
   const next = entryNext(loc.search, afterLogin);
+  const check = (v: { email: string; password: string }) => {
+    const errs: Record<string, string> = {};
+    if (!v.email.trim()) errs.email = 'validation.required';
+    else if (!isValidEmail(v.email)) errs.email = 'validation.email';
+    if (!v.password) errs.password = 'validation.required';
+    return errs;
+  };
+  const live = check({ email, password });
+  const errors = { email: submitted || touched.email ? live.email : undefined, password: submitted || touched.password ? live.password : undefined };
 
   const submit = async (e?: FormEvent, override?: { email: string; password: string }) => {
     e?.preventDefault();
     const values = override ?? { email, password };
-    // V9: plain checks (same messages as @hangyul/validation's loginSchema) so zod stays out of every app's entry chunk.
-    const errs: Record<string, string> = {};
-    if (!values.email.trim()) errs.email = 'validation.required';
-    else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.email.trim())) errs.email = 'validation.email';
-    if (!values.password) errs.password = 'validation.required';
-    if (Object.keys(errs).length) { setErrors(errs); return; }
-    setErrors({});
+    const errs = check(values);
+    setSubmitted(true);
+    if (Object.keys(errs).length) { document.getElementById(errs.email ? 'email' : 'password')?.focus(); return; }
     setFormError(null);
     setBusy(true);
     try {
@@ -285,10 +294,10 @@ function LoginForm({ product, title, subtitle, aside, footer, afterLogin = '/' }
           <form onSubmit={submit} noValidate className="hg-stack" style={{ '--hg-gap': '14px' } as React.CSSProperties}>
             {formError && <Callout tone="danger">{formError}</Callout>}
             <Field label={t('auth.email')} htmlFor="email" error={errors.email}>
-              <Input id="email" name="username" type="email" inputMode="email" autoComplete="username" autoCapitalize="none" spellCheck={false} value={email} onChange={(e) => setEmail(e.target.value)} invalid={!!errors.email} />
+              <Input id="email" name="username" type="email" inputMode="email" autoComplete="username" autoCapitalize="none" spellCheck={false} value={email} onChange={(e) => { setEmail(e.target.value); setFormError(null); }} onBlur={() => email && setTouched((x) => ({ ...x, email: true }))} invalid={!!errors.email} />
             </Field>
             <Field label={t('auth.password')} htmlFor="password" error={errors.password}>
-              <PasswordInput id="password" name="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} invalid={!!errors.password} />
+              <PasswordInput id="password" name="password" autoComplete="current-password" value={password} onChange={(e) => { setPassword(e.target.value); setFormError(null); }} invalid={!!errors.password} />
             </Field>
             <Button type="submit" variant="primary" size="lg" block loading={busy}>{t('actions.signIn')}</Button>
           </form>

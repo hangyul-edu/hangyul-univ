@@ -31,7 +31,7 @@ function RemoveModal({ m, team, onClose }: { m: TeamMember; team: TeamMember[]; 
   const targets = handoverTargets(team, m.user_id);
   const [to, setTo] = useState('');
   const [note, setNote] = useState('');
-  const [err, setErr] = useState<string | null>(null);
+  const [tried, setTried] = useState(false);
   const n = assigned.data?.length ?? 0;
   const go = useMutation({
     mutationFn: () => api.post<{ reassigned: number }>(`/university/team/${m.user_id}/deactivate`, { reassign_to: to || null, note: note.trim() || null }),
@@ -44,7 +44,8 @@ function RemoveModal({ m, team, onClose }: { m: TeamMember; team: TeamMember[]; 
     },
     onError: (e) => toast.error(errorText(e)),
   });
-  const submit = () => { if (n > 0 && !to) { setErr('validation.required'); return; } setErr(null); go.mutate(); };
+  const err = tried && n > 0 && !to ? 'validation.required' : null;
+  const submit = () => { setTried(true); if (n > 0 && !to) return; go.mutate(); };
   return (
     <Modal open onClose={onClose} title={t('university:v9.team.removeTitle', { name: m.full_name })} description={t('university:v9.team.removeDesc')}
       footer={<><Button onClick={onClose}>{t('common:actions.cancel')}</Button><Button variant="danger" loading={go.isPending} disabled={assigned.isLoading} onClick={submit}>{n ? t('university:v9.team.removeAndMove', { count: n }) : t('university:v9.team.remove')}</Button></>}>

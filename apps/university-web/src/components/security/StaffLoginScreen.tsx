@@ -11,7 +11,8 @@
  * Same file in apps/agency-web and apps/university-web.
  */
 import { useAuth } from '@hangyul/auth';
-import { useLocale } from '@hangyul/i18n';
+import { errorText, useLocale } from '@hangyul/i18n';
+import { isValidEmail } from '@hangyul/validation/src/email';
 import { Button, Callout, DesignPreviewLoginEntry, Field, Input, LocaleSelector, Logo, PasswordInput, safeNext } from '@hangyul/ui';
 import { useCallback, useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router';
@@ -33,7 +34,9 @@ export function StaffLoginScreen({ product, title, subtitle, footer, afterLogin 
   const loc = useLocation();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  // Errors derived from the current values once the field was left or a submit was tried — never stale (2026-12-03).
+  const [touched, setTouched] = useState<{ email?: boolean }>({});
+  const [submitted, setSubmitted] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [step, setStep] = useState<Step>({ kind: 'password' });
@@ -50,15 +53,17 @@ export function StaffLoginScreen({ product, title, subtitle, footer, afterLogin 
   }, []);
   const finish = useCallback(() => nav(next, { replace: true }), [nav, next]);
 
+  const liveErrors: Record<string, string> = {};
+  if (!email.trim()) liveErrors.email = 'validation.required';
+  else if (!isValidEmail(email)) liveErrors.email = 'validation.email';
+  if (!password) liveErrors.password = 'validation.required';
+  const errors = { email: submitted || touched.email ? liveErrors.email : undefined, password: submitted ? liveErrors.password : undefined };
+
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
     // Same plain checks and messages as LoginScreen.
-    const errs: Record<string, string> = {};
-    if (!email.trim()) errs.email = 'validation.required';
-    else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) errs.email = 'validation.email';
-    if (!password) errs.password = 'validation.required';
-    if (Object.keys(errs).length) { setErrors(errs); return; }
-    setErrors({});
+    setSubmitted(true);
+    if (Object.keys(liveErrors).length) { document.getElementById(liveErrors.email ? 'email' : 'password')?.focus(); return; }
     setFormError(null);
     setBusy(true);
     try {
@@ -69,7 +74,7 @@ export function StaffLoginScreen({ product, title, subtitle, footer, afterLogin 
     } catch (err) {
       const s = (err as { status?: number }).status;
       const unreachable = (err as { unreachable?: boolean }).unreachable;
-      setFormError(s === 401 ? t('auth.invalid') : unreachable ? t('states.unavailableText') : err instanceof Error ? err.message : String(err));
+      setFormError(s === 401 ? t('auth.invalid') : unreachable ? t('states.unavailableText') : errorText(err));
     } finally {
       setBusy(false);
     }
@@ -92,10 +97,10 @@ export function StaffLoginScreen({ product, title, subtitle, footer, afterLogin 
               <form onSubmit={submit} noValidate className="hg-stack" style={{ '--hg-gap': '14px' } as CSSProperties}>
                 {formError && <Callout tone="danger">{formError}</Callout>}
                 <Field label={t('auth.email')} htmlFor="email" error={errors.email}>
-                  <Input id="email" name="username" type="email" inputMode="email" autoComplete="username" autoCapitalize="none" spellCheck={false} value={email} onChange={(e) => setEmail(e.target.value)} invalid={!!errors.email} />
+                  <Input id="email" name="username" type="email" inputMode="email" autoComplete="username" autoCapitalize="none" spellCheck={false} value={email} onChange={(e) => { setEmail(e.target.value); setFormError(null); }} onBlur={() => email && setTouched({ email: true })} invalid={!!errors.email} />
                 </Field>
                 <Field label={t('auth.password')} htmlFor="password" error={errors.password}>
-                  <PasswordInput id="password" name="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} invalid={!!errors.password} />
+                  <PasswordInput id="password" name="password" autoComplete="current-password" value={password} onChange={(e) => { setPassword(e.target.value); setFormError(null); }} invalid={!!errors.password} />
                 </Field>
                 <Button type="submit" variant="primary" size="lg" block loading={busy}>{t('actions.signIn')}</Button>
               </form>

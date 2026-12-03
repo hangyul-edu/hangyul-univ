@@ -428,23 +428,119 @@ export function localizeParam(value: unknown, key: string | undefined, params: R
 export * from './console-locales';
 
 /**
- * Owner pass 261119 (req 7): the text to show for a failed request. The API's own `detail` sentences are English, so
- * outside English an error is said in the reader's language — by its machine code when the bundle has one
- * (`common:apiError.code.<CODE>`), otherwise by its HTTP class — and the English detail is kept only for English readers.
- * Errors raised by the app itself (already localized, or not an HTTP error) pass through unchanged.
+ * Premium error pass (2026-12-03): one customer meaning per failure. Every failed action is reduced to a kind — what
+ * happened in the customer's terms — plus a title, one explanatory sentence, whether trying again can help, the field it
+ * belongs to and a support reference for unexpected failures. Raw provider text, HTTP status lines, `Failed to fetch`
+ * and machine codes never become customer copy; they stay in the API's logs and Operations diagnostics.
+ *
+ *   validation  a value the person can correct           → under the field
+ *   delivery    a code/e-mail/text could not be delivered → next to the action (the caller supplies the reason copy)
+ *   rate_limit  too many attempts; `retryAfter` seconds    → next to the action, with a countdown
+ *   network     the browser could not reach Hangyul        → next to the action, work kept
+ *   timeout     Hangyul did not answer in time             → next to the action, work kept
+ *   session     signed out / sign-up session ended         → page-level, with the way back
+ *   permission  not allowed                                → page-level
+ *   conflict    changed meanwhile                          → next to the action, refresh
+ *   not_found   gone                                       → page-level
+ *   server      our fault                                  → next to the action, with a support reference
+ */
+export type CustomerErrorKind = 'validation' | 'delivery' | 'rate_limit' | 'network' | 'timeout' | 'session' | 'permission' | 'conflict' | 'not_found' | 'provider' | 'payment' | 'upload' | 'server';
+export interface CustomerError {
+  kind: CustomerErrorKind;
+  severity: 'info' | 'warning' | 'error';
+  title: string;
+  message: string;
+  retryable: boolean;
+  /** Machine code from the API (`DELIVERY_FAILED`, `CODE_EXPIRED` …) for the caller's own decisions, never for display. */
+  code: string | null;
+  /** Normalised reason the API attached (delivery reasons), for the caller's copy. */
+  reason: string | null;
+  field?: string;
+  retryAfter?: number;
+  supportReference?: string;
+}
+
+interface ApiLike { status?: number; message?: string; unreachable?: boolean; name?: string; body?: { detail?: unknown } }
+
+function detailOf(e: ApiLike | null): Record<string, unknown> | null {
+  const d = e?.body?.detail;
+  return d && typeof d === 'object' && !Array.isArray(d) ? (d as Record<string, unknown>) : null;
+}
+
+/** `00:38` for countdowns (minutes:seconds; never negative). */
+export function clock(seconds: number): string {
+  const s = Math.max(0, Math.ceil(seconds));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
+export function customerError(e: unknown): CustomerError {
+  const err = (e ?? null) as ApiLike | null;
+  const t = (k: string, o?: Record<string, unknown>) => i18next.t(k, { defaultValue: '', ...(o ?? {}) }) as string;
+  const d = detailOf(err);
+  const code = typeof d?.code === 'string' ? d.code : null;
+  const reason = typeof d?.reason === 'string' ? d.reason : null;
+  const ref = typeof d?.support_reference === 'string' ? d.support_reference : undefined;
+  const retryAfter = typeof d?.retry_after === 'number' ? d.retry_after : undefined;
+  const make = (kind: CustomerErrorKind, base: string, extra: Partial<CustomerError> = {}): CustomerError => ({
+    kind, severity: kind === 'rate_limit' || kind === 'network' || kind === 'timeout' ? 'warning' : 'error',
+    title: t(`common:customerError.${base}.title`), message: t(`common:customerError.${base}.message`),
+    retryable: true, code, reason, ...(ref ? { supportReference: ref } : {}), ...extra,
+  });
+  const status = typeof err?.status === 'number' ? err.status : undefined;
+  if (status === undefined) {
+    // Not an HTTP answer: a fetch that never reached us (`TypeError: Failed to fetch`), or an app-side error that is
+    // already a sentence in the reader's language (thrown by our own code with a translated message).
+    const offline = err?.name === 'TypeError' || /fetch|network|load failed/i.test(err?.message ?? '');
+    if (offline || !err?.message) return make('network', 'network');
+    return { ...make('server', 'server'), message: err.message };
+  }
+  if (status === 0 || (err?.unreachable && !code)) return make('network', 'network');
+  if (status === 408) return make('timeout', 'timeout');
+  if (status === 429) {
+    return make('rate_limit', 'rateLimit', {
+      retryAfter,
+      message: retryAfter ? t('common:customerError.rateLimit.messageIn', { time: clock(retryAfter) }) : t('common:customerError.rateLimit.message'),
+    });
+  }
+  if (code === 'DELIVERY_FAILED') return make('delivery', 'delivery', { retryable: d?.retryable !== false, retryAfter });
+  if (code === 'SIGNUP_SESSION_EXPIRED' || code === 'SIGNUP_SESSION_REQUIRED') return make('session', 'signupSession', { retryable: false });
+  if (status === 401) return make('session', 'session', { retryable: false });
+  if (status === 403) return make('permission', 'permission', { retryable: false });
+  if (status === 404) return make('not_found', 'notFound', { retryable: false });
+  if (status === 409) return make('conflict', 'conflict');
+  if (status === 413) return make('upload', 'tooLarge', { retryable: false });
+  if (status >= 500) return make('server', 'server');
+  // 400/415/422 and other business refusals: the code's own sentence when we have one.
+  const byCode = code ? t(`common:apiError.code.${code}`) : '';
+  return make('validation', 'validation', { ...(byCode ? { message: byCode } : {}), retryable: false });
+}
+
+/**
+ * The one-sentence form of `customerError` for the many places that show a single line. Kept for its 140+ callers;
+ * since 2026-12-03 it never returns `Failed to fetch`, a status line or an English API sentence to a non-English reader,
+ * and an unexpected failure carries its support reference.
  */
 export function errorText(e: unknown): string {
-  const err = e as { status?: number; message?: string; unreachable?: boolean; body?: { detail?: unknown } } | null;
+  const err = e as ApiLike | null;
+  const t = (k: string) => i18next.t(k, { defaultValue: '' }) as string;
   const message = err?.message ?? '';
-  const t = (k: string) => i18next.t(k, { defaultValue: '' });
-  if (typeof err?.status !== 'number') return message || t('common:apiError.generic');
-  const detail = err.body?.detail;
-  const code = detail && typeof detail === 'object' && !Array.isArray(detail) ? (detail as { code?: unknown }).code : undefined;
-  if (typeof code === 'string') { const byCode = t(`common:apiError.code.${code}`); if (byCode) return byCode; }
-  if ((i18next.language ?? 'en').startsWith('en') && message) return message;
-  if (err.unreachable) return t('common:states.unavailableText') || t('common:apiError.generic');
+  if (typeof err?.status !== 'number') {
+    const offline = err?.name === 'TypeError' || /failed to fetch|networkerror|load failed/i.test(message);
+    return offline || !message ? t('common:customerError.network.message') || t('common:apiError.generic') : message;
+  }
+  const d = detailOf(err);
+  const code = typeof d?.code === 'string' ? d.code : undefined;
+  if (code) { const byCode = t(`common:apiError.code.${code}`); if (byCode) return byCode; }
   const s = err.status;
+  const ce = customerError(e);
+  if (s === 0 || s === 408 || s === 401 || s >= 500 || err.unreachable) {
+    const ref = ce.supportReference ? ` ${i18next.t('common:customerError.reference', { ref: ce.supportReference, defaultValue: '' })}` : '';
+    return (ce.message || t('common:apiError.generic')) + ref;
+  }
+  // An intentional English sentence from the API (object detail with a message) is kept for English readers only.
+  const human = typeof d?.message === 'string' ? d.message : (typeof err.body?.detail === 'string' || err.body === undefined) && s !== 422 ? message : '';
+  if ((i18next.language ?? 'en').startsWith('en') && human) return human;
   const key = s === 403 ? 'common:states.forbidden' : s === 404 ? 'common:apiError.notFound' : s === 409 ? 'common:apiError.conflict'
     : s === 413 ? 'common:apiError.tooLarge' : s === 400 || s === 415 || s === 422 ? 'common:apiError.invalid' : s === 429 ? 'common:apiError.rateLimited' : 'common:apiError.generic';
-  return t(key) || message;
+  return t(key) || t('common:apiError.generic');
 }

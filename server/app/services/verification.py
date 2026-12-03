@@ -29,10 +29,11 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.security import JWT_LEEWAY_SECONDS
+from app.core.support import reference_for
 from app.models import AuthSecurityEvent, VerificationChallenge
 from app.models.base import utcnow
 from app.services import mail, messages, ratelimit, sms
-from app.services.identity import mask_email, mask_phone, target_hash
+from app.services.identity import mask_email, mask_phone, phone_region, target_hash
 
 log = logging.getLogger("hangyul.verification")
 
@@ -84,8 +85,8 @@ def issue(db: Session, *, purpose: str, target: str, locale: str, ip: str | None
 
     latest = db.scalar(select(VerificationChallenge).where(VerificationChallenge.target_hash == th, VerificationChallenge.purpose == purpose)
                        .order_by(VerificationChallenge.created_at.desc()).limit(1))
-    # A send the provider refused delivered nothing, so it imposes no cooldown (V27, REPORT §358).
-    if latest and latest.delivery_status != "FAILED" and (now - latest.created_at).total_seconds() < s.otp_resend_cooldown_seconds:
+    # A send the provider refused — at once or later (undelivered) — delivered nothing, so it imposes no cooldown.
+    if latest and latest.delivery_status not in _UNDELIVERED and (now - latest.created_at).total_seconds() < s.otp_resend_cooldown_seconds:
         wait = s.otp_resend_cooldown_seconds - int((now - latest.created_at).total_seconds())
         raise ratelimit.too_many(max(1, wait), "OTP_RESEND_TOO_SOON")
 
@@ -113,49 +114,176 @@ def issue(db: Session, *, purpose: str, target: str, locale: str, ip: str | None
         else:
             res = _send_sms(ch, code, locale)
         ch.provider, ch.provider_message_id, ch.delivery_status = res.provider, res.message_id, res.status
+        ch.delivery_updated_at = now
     except (mail.MailError, sms.SmsError) as exc:
         ch.provider = "sendgrid" if channel == "EMAIL" else "twilio"
         ch.delivery_status, ch.delivery_error_code, ch.delivery_updated_at = "FAILED", exc.code[:32], now
         db.flush()
+        reason, retry = delivery_reason(exc.code)
+        ref = reference_for(ch.id)
+        _observe(ch, "rejected", reason=reason, reference=ref)
         from app.services import monitoring  # V29: a code that never arrives is an operational failure (no target, no code)
 
         monitoring.record("DELIVERY_FAILED", f"verification.{channel.lower()}", f"{ch.provider} could not deliver a {purpose} code",
-                          detail={"provider": ch.provider, "error_code": exc.code[:32], "challenge_id": str(ch.id)}, severity="warning")
-        # V27 (REPORT §358, brief §31): say what failed and what the person can do, never a generic server error.
-        reason, retry = delivery_reason(exc.code)
+                          detail=_diagnostics(ch, reason=reason, reference=ref, stage="send"), severity="warning")
+        # V27/this pass: say what failed and what the person can do, never a generic server error, never the provider's text.
         raise err(status.HTTP_502_BAD_GATEWAY, "DELIVERY_FAILED",
                   "We could not send the verification code. Please try again." if channel == "EMAIL" else
                   "We could not send the verification text. Please try again.", channel=channel, reason=reason,
-                  **({"retry_after": retry} if retry else {}))
+                  retryable=retry is not None, support_reference=ref, **({"retry_after": retry} if retry else {}))
+    _observe(ch, "accepted")
     if not s.is_production and not already_registered:
         try:
             redis.Redis.from_url(s.redis_url, decode_responses=True).set(f"{_DEV_KEY}{ch.id}", code, ex=s.otp_ttl_seconds)
         except redis.RedisError:
             pass
-    return {"challenge_id": str(ch.id), "channel": channel, "target_masked": mask_email(target) if channel == "EMAIL" else mask_phone(target),
-            "expires_in": s.otp_ttl_seconds, "resend_in": s.otp_resend_cooldown_seconds, "delivery": "console" if res.provider == "console" else "sent"}
+    return public_state(ch, now)
 
 
-#: Provider error → what the person can act on. Twilio codes: 21211 invalid 'To', 21612/21408 cannot route to that
-#: number or region, 21610 recipient opted out (STOP), 21614 not a mobile number, 30003-30008 carrier/handset.
-_SMS_REASON = {"21211": "RECIPIENT_INVALID", "21614": "RECIPIENT_INVALID", "21612": "REGION_UNSUPPORTED", "21408": "REGION_UNSUPPORTED",
-               "21610": "RECIPIENT_REJECTED", "30004": "RECIPIENT_REJECTED", "30003": "RECIPIENT_UNREACHABLE",
-               "30005": "RECIPIENT_INVALID", "30006": "RECIPIENT_INVALID", "30007": "RECIPIENT_REJECTED", "30008": "RECIPIENT_UNREACHABLE"}
+#: What the person can act on, per provider error. Reasons (the client's copy keys `delivery.<REASON>.<channel>`):
+#:   RECIPIENT_INVALID      the number/address itself is wrong (fix it)         — retrying unchanged cannot help
+#:   REGION_UNSUPPORTED     we cannot send to that destination/country (use another number) — retrying cannot help
+#:   RECIPIENT_REJECTED     the recipient opted out / blocks us (unblock or use another)
+#:   RECIPIENT_UNREACHABLE  handset off / out of coverage (check the phone, then retry)
+#:   CARRIER_FAILED         the carrier did not deliver (check the number, retry)
+#:   UNREACHABLE            our provider is busy/unreachable (retry shortly)
+#:   SERVICE_CONFIG         our own sending setup was refused (retry later; staff are alerted)
+#: Twilio codes as titled in the Twilio error dictionary (https://www.twilio.com/docs/api/errors, read 2026-12-03).
+_SMS_REASON = {
+    # synchronous refusals of POST /Messages that are about the destination
+    "21211": "RECIPIENT_INVALID",      # Invalid 'To' Phone Number
+    "21217": "RECIPIENT_INVALID",      # Phone number does not appear to be valid
+    "21265": "RECIPIENT_INVALID",      # 'To' number cannot be a Short Code
+    "21401": "RECIPIENT_INVALID",      # Invalid Phone Number
+    "21407": "RECIPIENT_INVALID",      # This Phone Number type does not support SMS
+    "21614": "RECIPIENT_INVALID",      # 'To' number is not a valid mobile number
+    "21635": "RECIPIENT_INVALID",      # 'To' number cannot be a landline
+    "21214": "RECIPIENT_UNREACHABLE",  # 'To' phone number cannot be reached
+    "21408": "REGION_UNSUPPORTED",     # Message blocked: permissions disabled for the destination region (Geo Permissions)
+    "21612": "REGION_UNSUPPORTED",     # Message cannot be sent with the current combination of 'To' and/or 'From'
+    "21610": "RECIPIENT_REJECTED",     # Attempt to send to unsubscribed recipient (STOP)
+    # our account / sender — the person cannot fix these
+    "20003": "SERVICE_CONFIG", "21606": "SERVICE_CONFIG", "21659": "SERVICE_CONFIG", "21660": "SERVICE_CONFIG",
+    "30002": "SERVICE_CONFIG", "30032": "SERVICE_CONFIG", "30034": "SERVICE_CONFIG", "30044": "SERVICE_CONFIG",
+    # temporary capacity
+    "20429": "UNREACHABLE",            # Too many requests
+    "30001": "UNREACHABLE",            # Queue overflow
+    # carrier outcomes (status callback / message lookup ErrorCode)
+    "30003": "RECIPIENT_UNREACHABLE",  # Unreachable destination handset
+    "30004": "RECIPIENT_REJECTED",     # Message blocked
+    "30005": "RECIPIENT_INVALID",      # Unknown destination handset
+    "30006": "RECIPIENT_INVALID",      # Landline or unreachable carrier
+    "30007": "CARRIER_FAILED",         # Message filtered
+    "30008": "CARRIER_FAILED",         # Unknown error
+    "30410": "CARRIER_FAILED",         # Provider Timeout Error
+    "30450": "REGION_UNSUPPORTED",     # Message delivery blocked
+    "30453": "CARRIER_FAILED",         # Message couldn't be delivered
+}
+#: Reasons where sending again to the same value can work, and after how long.
+_RETRY = {"UNREACHABLE": 30, "SERVICE_CONFIG": 60, "CARRIER_FAILED": 0, "RECIPIENT_UNREACHABLE": 0}
+_UNDELIVERED = ("FAILED", "UNDELIVERED")
 
 
-def delivery_reason(code: str) -> tuple[str, int | None]:
-    """(reason, retry_after seconds or None). UNREACHABLE = the provider could not be reached (try again shortly);
-    SERVICE_CONFIG = our sending setup was refused (the person can retry later, staff are alerted by the log);
-    RECIPIENT_* / REGION_UNSUPPORTED = the address or number itself, so retrying unchanged will not help."""
-    if code in ("MAIL_UNREACHABLE", "SMS_UNREACHABLE") or code.endswith("_429") or code.endswith("_HTTP_429"):
-        return "UNREACHABLE", 30
-    if code.startswith("SMS_PROVIDER_"):
-        return _SMS_REASON.get(code.removeprefix("SMS_PROVIDER_"), "SERVICE_CONFIG"), (60 if code.removeprefix("SMS_PROVIDER_") not in _SMS_REASON else None)
-    if code in ("MAIL_HTTP_400",):
-        return "RECIPIENT_INVALID", None
-    if code.startswith("MAIL_HTTP_5") or code.startswith("SMS_HTTP_5"):
-        return "UNREACHABLE", 30
-    return "SERVICE_CONFIG", 60
+def delivery_reason(code: str | None) -> tuple[str, int | None]:
+    """(reason, retry_after seconds or None when retrying the same value cannot help). `code` is the internal token
+    (`SMS_PROVIDER_21408`, `MAIL_HTTP_429`, …) or a bare Twilio ErrorCode from a status callback."""
+    code = (code or "").strip()
+    if code.isdigit():
+        code = f"SMS_PROVIDER_{code}"
+    if code in ("MAIL_UNREACHABLE", "SMS_UNREACHABLE") or code.endswith("_429"):
+        reason = "UNREACHABLE"
+    elif code.startswith("SMS_PROVIDER_"):
+        num = code.removeprefix("SMS_PROVIDER_")
+        reason = _SMS_REASON.get(num) or ("CARRIER_FAILED" if num.startswith("30") else "SERVICE_CONFIG")
+    elif code == "MAIL_HTTP_400":
+        reason = "RECIPIENT_INVALID"
+    elif code.startswith(("MAIL_HTTP_5", "SMS_HTTP_5")):
+        reason = "UNREACHABLE"
+    elif not code:
+        reason = "CARRIER_FAILED"
+    else:
+        reason = "SERVICE_CONFIG"
+    return reason, _RETRY.get(reason)
+
+
+def _diagnostics(ch: VerificationChallenge, *, reason: str | None = None, reference: str | None = None, stage: str = "send") -> dict:
+    """What support needs to answer "what happened to this code?" — never the code, the full number or a secret."""
+    return {"challenge_id": str(ch.id), "purpose": ch.purpose, "channel": ch.channel, "provider": ch.provider,
+            "provider_message_id": ch.provider_message_id, "provider_status": ch.delivery_status, "provider_error_code": ch.delivery_error_code,
+            "destination_country": phone_region(ch.target) if ch.channel == "SMS" else None,
+            "destination": mask_phone(ch.target) if ch.channel == "SMS" else mask_email(ch.target),
+            "reason": reason, "support_reference": reference, "stage": stage}
+
+
+def _observe(ch: VerificationChallenge, event: str, **extra) -> None:
+    d = _diagnostics(ch, reason=extra.get("reason"), reference=extra.get("reference"))
+    log.info("verification.%s %s", event, " ".join(f"{k}={v}" for k, v in d.items() if v is not None))
+
+
+def _iso(dt) -> str:
+    return dt.isoformat().replace("+00:00", "Z")
+
+
+def public_state(ch: VerificationChallenge, now=None, *, include_proof: bool = False) -> dict:
+    """The server's truth about one challenge, in the shape every client renders — so a reload, Back or a remount
+    restores the same timers instead of restarting a cosmetic 5:00."""
+    s = get_settings()
+    now = now or utcnow()
+    failed = ch.delivery_status in _UNDELIVERED
+    if ch.consumed_at is not None:
+        state = "verified"
+    elif failed:
+        state = "failed"
+    elif ch.expires_at <= now:
+        # Only time expires a code in this view. A code superseded by a newer one or locked by wrong attempts has
+        # already been answered on the verify call; and a sign-up send to an existing address (enumeration defence,
+        # invalidated at birth) must look exactly like any other send.
+        state = "expired"
+    elif ch.delivery_status == "DELIVERED":
+        state = "delivered"
+    else:
+        state = "sent"
+    resend_at = now if failed else ch.created_at + timedelta(seconds=s.otp_resend_cooldown_seconds)
+    out = {
+        "challenge_id": str(ch.id), "channel": ch.channel,
+        "target_masked": mask_email(ch.target) if ch.channel == "EMAIL" else mask_phone(ch.target),
+        "state": state, "verified": state == "verified",
+        "delivery": "console" if ch.provider == "console" else "sent",
+        "expires_at": _iso(ch.expires_at), "resend_available_at": _iso(max(resend_at, now)),
+        "expires_in": max(0, int((ch.expires_at - now).total_seconds())),
+        "resend_in": max(0, int((resend_at - now).total_seconds())),
+        "server_time": _iso(now),
+    }
+    if failed:
+        reason, retry = delivery_reason(ch.delivery_error_code)
+        out.update(reason=reason, retryable=retry is not None, support_reference=reference_for(ch.id))
+    if include_proof and state == "verified" and ch.used_at is None and ch.consumed_at is not None \
+            and (now - ch.consumed_at).total_seconds() < s.otp_proof_ttl_seconds:
+        out["proof"] = mint_proof(ch)
+    return out
+
+
+#: How often a status read may ask Twilio directly when no callback has arrived (seconds).
+POLL_INTERVAL = 4
+#: Stop asking after this long: a text still "sent" after 3 minutes is reported as such, not looked up forever.
+POLL_WINDOW = 180
+
+
+def refresh_delivery(db: Session, ch: VerificationChallenge, now=None) -> None:
+    """Fallback for hosts that receive no status callback: look the message up at Twilio (throttled)."""
+    now = now or utcnow()
+    if ch.channel != "SMS" or ch.provider != "twilio" or not ch.provider_message_id or ch.consumed_at is not None:
+        return
+    if ch.delivery_status not in ("QUEUED", "SENT"):
+        return
+    last = ch.delivery_updated_at or ch.created_at
+    if (now - last).total_seconds() < POLL_INTERVAL or (now - ch.created_at).total_seconds() > POLL_WINDOW:
+        return
+    ch.delivery_updated_at = now
+    got = sms.fetch_status(ch.provider_message_id)
+    if got is not None:
+        _apply_delivery(db, ch, got[0], got[1], source="lookup")
+    db.flush()
 
 
 def _send_email(ch: VerificationChallenge, code: str, locale: str, already_registered: bool, context: dict | None = None) -> mail.SendResult:
@@ -248,13 +376,35 @@ def dev_peek(challenge_id: str) -> str | None:
         return None
 
 
+def _apply_delivery(db: Session, ch: VerificationChallenge, new_status: str, error_code: str | None, *, source: str) -> None:
+    before = ch.delivery_status
+    # Never move backwards (a late `sent` after `undelivered`), and never resurrect a failed send.
+    rank = {"QUEUED": 0, "SKIPPED": 0, "SENT": 1, "DELIVERED": 2, "UNDELIVERED": 3, "FAILED": 3}
+    if rank.get(new_status, 0) < rank.get(before, 0):
+        return
+    ch.delivery_status = new_status
+    if error_code:
+        ch.delivery_error_code = str(error_code)[:32]
+    ch.delivery_updated_at = utcnow()
+    if new_status in _UNDELIVERED and before not in _UNDELIVERED:
+        reason, _ = delivery_reason(ch.delivery_error_code)
+        ref = reference_for(ch.id)
+        _observe(ch, "undelivered", reason=reason, reference=ref)
+        from app.services import monitoring
+
+        monitoring.record("DELIVERY_FAILED", f"verification.{ch.channel.lower()}", f"{ch.provider} reported {new_status.lower()} for a {ch.purpose} code",
+                          detail=_diagnostics(ch, reason=reason, reference=ref, stage=source), severity="warning")
+    elif new_status != before:
+        _observe(ch, f"status.{new_status.lower()}")
+
+
 def record_delivery(db: Session, *, provider_message_id: str, provider_status: str, error_code: str | None) -> bool:
     ch = db.scalar(select(VerificationChallenge).where(VerificationChallenge.provider_message_id == provider_message_id))
     if ch is None:
         return False
-    ch.delivery_status = sms.TWILIO_STATUS_MAP.get(provider_status, ch.delivery_status)
-    ch.delivery_error_code = (error_code or None) and str(error_code)[:32]
-    ch.delivery_updated_at = utcnow()
+    mapped = sms.TWILIO_STATUS_MAP.get(provider_status)
+    if mapped:
+        _apply_delivery(db, ch, mapped, error_code, source="callback")
     return True
 
 

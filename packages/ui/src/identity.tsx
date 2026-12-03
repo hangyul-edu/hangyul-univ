@@ -12,7 +12,7 @@
 import { Check, ChevronDown, Eye, EyeOff, Search } from '@hangyul/icons';
 import { useLocale } from '@hangyul/i18n';
 import type { ConsentCatalogueItem } from '@hangyul/types';
-import { countryName, cx, dialCode, phoneCountries } from '@hangyul/utils';
+import { buildCountryIndex, countryName, cx, dialCode, phoneCountries, searchCountries } from '@hangyul/utils';
 import { forwardRef, useEffect, useId, useMemo, useRef, useState, type InputHTMLAttributes, type ReactNode } from 'react';
 
 import { CountryFlag } from './locale-selector';
@@ -20,8 +20,9 @@ import { CountryFlag } from './locale-selector';
 // ---------------------------------------------------------------------------------------------- phone
 export interface PhoneValue { country: string; local: string }
 
-export function PhoneInput({ value, onChange, invalid, id, disabled, autoFocus }: {
+export function PhoneInput({ value, onChange, invalid, id, disabled, autoFocus, onBlur, status, describedBy }: {
   value: PhoneValue; onChange: (v: PhoneValue) => void; invalid?: boolean; id?: string; disabled?: boolean; autoFocus?: boolean;
+  onBlur?: () => void; status?: string; describedBy?: string;
 }) {
   const { t, locale } = useLocale('common');
   const [open, setOpen] = useState(false);
@@ -31,11 +32,12 @@ export function PhoneInput({ value, onChange, invalid, id, disabled, autoFocus }
   const listId = `${uid}-list`;
   const wrap = useRef<HTMLDivElement>(null);
   const all = useMemo(() => phoneCountries((iso) => countryName(iso, locale)), [locale]);
+  // Same search as every other country picker, plus calling codes: `한국`, `Korea`, `KOR`, `+82`, `82`.
+  const index = useMemo(() => buildCountryIndex(all.map((c) => c.code), (code) => [countryName(code, locale), countryName(code, 'en'), countryName(code, 'ko')]), [all, locale]);
   const shown = useMemo(() => {
-    const s = q.trim().toLowerCase().replace(/^\+/, '');
-    if (!s) return all;
-    return all.filter((c) => c.name.toLowerCase().includes(s) || c.code.toLowerCase() === s || c.dial.startsWith(s) || countryName(c.code, 'en').toLowerCase().includes(s));
-  }, [all, q]);
+    const by = new Map(all.map((c) => [c.code, c]));
+    return searchCountries(index, q, { dial: true }).map((c) => by.get(c)!).filter(Boolean);
+  }, [all, index, q]);
   useEffect(() => {
     if (!open) return;
     const close = (e: MouseEvent) => { if (!wrap.current?.contains(e.target as Node)) setOpen(false); };
@@ -44,7 +46,7 @@ export function PhoneInput({ value, onChange, invalid, id, disabled, autoFocus }
   }, [open]);
   const dial = dialCode(value.country) ?? '';
   return (
-    <div className={cx('hg-phone', invalid && 'is-invalid')} ref={wrap}>
+    <div className={cx('hg-phone', invalid && 'is-invalid')} ref={wrap} data-status={status}>
       <button type="button" className="hg-phone__country" aria-haspopup="listbox" aria-expanded={open} aria-controls={listId}
         aria-label={t('auth.phoneCountry', { country: countryName(value.country, locale), dial })} onClick={() => setOpen((o) => !o)} disabled={disabled}>
         <CountryFlag code={value.country} className="hg-phone__flag" />
@@ -52,7 +54,8 @@ export function PhoneInput({ value, onChange, invalid, id, disabled, autoFocus }
         <ChevronDown aria-hidden size={14} />
       </button>
       <input id={inputId} className="hg-input hg-phone__local" type="tel" inputMode="tel" autoComplete="tel-national" placeholder={t('auth.phonePlaceholder')}
-        value={value.local} onChange={(e) => onChange({ ...value, local: e.target.value })} aria-invalid={invalid || undefined} disabled={disabled} autoFocus={autoFocus} />
+        value={value.local} onChange={(e) => onChange({ ...value, local: e.target.value })} onBlur={onBlur} aria-invalid={invalid || undefined}
+        aria-describedby={describedBy} disabled={disabled} autoFocus={autoFocus} />
       {open && (
         <div className="hg-phone__menu hg-popover" role="dialog" aria-label={t('auth.phoneCountryPick')}>
           <div className="hg-phone__search hg-input-icon">
@@ -62,7 +65,7 @@ export function PhoneInput({ value, onChange, invalid, id, disabled, autoFocus }
           <ul id={listId} role="listbox" className="hg-phone__list" aria-label={t('auth.phoneCountryPick')}>
             {shown.slice(0, 260).map((c) => (
               <li key={c.code} role="option" aria-selected={c.code === value.country}>
-                <button type="button" className={cx('hg-phone__opt', c.code === value.country && 'is-selected')} onClick={() => { onChange({ ...value, country: c.code }); setOpen(false); setQ(''); }}>
+                <button type="button" className={cx('hg-phone__opt', c.code === value.country && 'is-selected')} onClick={() => { onChange({ ...value, country: c.code }); setOpen(false); setQ(''); document.getElementById(inputId)?.focus(); }}>
                   <CountryFlag code={c.code} className="hg-phone__flag" />
                   <span className="hg-grow hg-truncate">{c.name}</span>
                   <span className="hg-num hg-subtle">+{c.dial}</span>

@@ -174,6 +174,10 @@ export function createApiClient(cfg: ApiClientConfig) {
 
   /** A gateway answer, or an error page that is not the API's JSON, where the API should be. */
   function isUnreachable(res: Response, data: unknown): boolean {
+    // Our own API's answer (a JSON detail with a machine code, e.g. 502 DELIVERY_FAILED when a provider refused a
+    // text) is a reachable API reporting a specific failure — not a gateway in front of a missing one.
+    const detail = (data as { detail?: unknown } | undefined)?.detail;
+    if (detail && typeof detail === 'object' && typeof (detail as { code?: unknown }).code === 'string') return false;
     if (res.status === 502 || res.status === 503 || res.status === 504) return true;
     const json = (res.headers.get('content-type') ?? '').includes('application/json');
     return !json && (res.status === 404 || res.status === 405 || res.status >= 500) && typeof data !== 'object';
@@ -241,6 +245,9 @@ export function createApiClient(cfg: ApiClientConfig) {
       sendCode: (signup_session: string | null, body: { channel: 'EMAIL' | 'SMS'; target: string; phone_country?: string | null; purpose?: 'SIGNUP' | 'CONTACT'; locale: string }) =>
         request<T.VerificationSent>('/auth/verification/send', { method: 'POST', body, headers: signup_session ? { 'X-Signup-Session': signup_session } : {} }),
       verifyCode: (challenge_id: string, code: string) => post<T.VerificationVerified>('/auth/verification/verify', { challenge_id, code }),
+      /** Server truth for a challenge this sign-up session (or signed-in account) started: delivery, timers, verified. */
+      codeStatus: (challenge_id: string, signup_session: string | null) =>
+        request<T.VerificationSent>(`/auth/verification/${encodeURIComponent(challenge_id)}/status`, { headers: signup_session ? { 'X-Signup-Session': signup_session } : {} }),
       forgotPassword: (email: string, locale: string) => post<{ accepted: boolean; challenge_id?: string }>('/auth/forgot-password', { email, locale }),
       resetPassword: (body: { challenge_id: string; code: string; new_password: string; new_password_confirm: string }) => post<{ ok: boolean }>('/auth/reset-password', body),
       changeEmail: (email: string, proof: string) => post<{ email: string; email_verified: boolean }>('/auth/contact/email', { email, proof }),

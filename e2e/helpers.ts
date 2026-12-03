@@ -129,24 +129,22 @@ export async function registerViaUi(
   page.on('response', async (r) => {
     if (r.url().includes('/auth/verification/send') && r.ok()) { try { sends.push(await r.json()); } catch { /* ignore */ } }
   });
-  await page.locator('form button[type=submit]').first().click();
-  await page.waitForSelector('.st-reg__chan', { timeout: 20_000 });
-  await expect.poll(() => sends.length, { timeout: 20_000 }).toBeGreaterThanOrEqual(2);
   const code = async (cid: string) => ((await (await request.get(`${API}/auth/verification/peek/${cid}`)).json()) as { code: string }).code;
-  const emailSend = sends.find((x) => x.channel === 'EMAIL')!;
-  const smsSend = sends.find((x) => x.channel === 'SMS')!;
-  await page.fill('#otp-email', await code(emailSend.challenge_id));
-  await page.locator('section:has(#otp-email) button.hg-btn--primary').click();
-  await page.waitForSelector('section[data-verified="true"]', { timeout: 15_000 });
-  await page.fill('#otp-sms', await code(smsSend.challenge_id));
-  await page.locator('section:has(#otp-sms) button.hg-btn--primary').click();
-  await page.waitForFunction(() => document.querySelectorAll('section[data-verified="true"]').length === 2, null, { timeout: 15_000 });
-  await page.locator('button.hg-btn--primary.hg-btn--lg:not([disabled])').last().click();
+  await page.locator('form button[type=submit]').first().click();
+  // 2026-12-03: sequential and explicit — nothing is sent until each channel's own button is pressed.
+  await page.locator('.st-verify[data-channel=email] button.hg-btn--primary').click();
+  await expect.poll(() => sends.filter((x) => x.channel === 'EMAIL').length, { timeout: 20_000 }).toBe(1);
+  await page.fill('#otp-email', await code(sends.find((x) => x.channel === 'EMAIL')!.challenge_id));
+  await page.locator('.st-verify[data-channel=email] .st-reg__otp button.hg-btn--primary').click();
+  await page.locator('.st-verify[data-channel=sms] button.hg-btn--primary').click();
+  await expect.poll(() => sends.filter((x) => x.channel === 'SMS').length, { timeout: 20_000 }).toBe(1);
+  await page.fill('#otp-sms', await code(sends.find((x) => x.channel === 'SMS')!.challenge_id));
+  await page.locator('.st-verify[data-channel=sms] .st-reg__otp button.hg-btn--primary').click();
   await page.waitForSelector('.hg-consents', { timeout: 15_000 });
   for (const box of await page.locator('.hg-consents__list input[type=checkbox]').all()) {
     if (await box.evaluate((el) => !!el.closest('li')?.querySelector('.is-required'))) await box.check();
   }
-  await page.locator('.hg-row button.hg-btn--primary').click();
+  await page.locator('.st-reg__actions button.hg-btn--primary').click();
   await page.waitForSelector('.st-reg__done', { timeout: 30_000 });
   await page.locator('.st-reg__done ~ button, button.hg-btn--primary.hg-btn--lg').last().click();
 }

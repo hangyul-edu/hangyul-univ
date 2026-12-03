@@ -45,7 +45,8 @@ function ForgotFlow() {
     try { await api.auth.resetPassword({ challenge_id: challenge, code, new_password: pw, new_password_confirm: pw2 }); setDone(true); }
     catch (e) {
       const c = code_of(e);
-      setError(c === 'CODE_INVALID' ? t('register.verify.invalid') : c === 'TOO_MANY_ATTEMPTS' ? t('register.verify.tooMany') : c === 'PASSWORD_MISMATCH' ? t('common:auth.passwordMismatch') : t('register.verify.expired'));
+      // Only a real expiry says "expired"; a dropped connection or a server fault gets its own words (2026-12-03).
+      setError(c === 'CODE_INVALID' ? t('register.verify.invalid') : c === 'TOO_MANY_ATTEMPTS' ? t('register.verify.tooMany') : c === 'PASSWORD_MISMATCH' ? t('common:auth.passwordMismatch') : c === 'CODE_EXPIRED' ? t('register.verify.expired') : errorText(e));
     } finally { setBusy(false); }
   };
 
@@ -64,20 +65,20 @@ function ForgotFlow() {
           ) : !challenge ? (
             <form className="hg-stack" noValidate onSubmit={(e) => { e.preventDefault(); request(); }}>
               <Field label={t('common:auth.email')} htmlFor="fp-email">
-                <div className="hg-input-icon"><Mail aria-hidden /><Input id="fp-email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} /></div>
+                <div className="hg-input-icon"><Mail aria-hidden /><Input id="fp-email" type="email" autoComplete="email" value={email} onChange={(e) => { setEmail(e.target.value); setError(null); }} /></div>
               </Field>
               <Button type="submit" variant="primary" size="lg" block loading={busy} disabled={!email.includes('@')}>{t('forgot.send')}</Button>
             </form>
           ) : (
             <form className="hg-stack" noValidate onSubmit={(e) => { e.preventDefault(); reset(); }}>
               <Field label={t('register.verify.codeLabel')} htmlFor="fp-code" hint={t('forgot.codeHint')}>
-                <OtpInput id="fp-code" value={code} onChange={setCode} />
+                <OtpInput id="fp-code" value={code} onChange={(v) => { setCode(v); setError(null); }} />
               </Field>
               <Field label={t('forgot.newPassword')} htmlFor="fp-pw" hint={t('register.passwordHint')}>
-                <div className="hg-input-icon st-reg__pw"><KeyRound aria-hidden /><PasswordInput id="fp-pw" autoComplete="new-password" strength value={pw} onChange={(e) => setPw(e.target.value)} /></div>
+                <div className="hg-input-icon st-reg__pw"><KeyRound aria-hidden /><PasswordInput id="fp-pw" autoComplete="new-password" strength value={pw} onChange={(e) => { setPw(e.target.value); setError(null); }} /></div>
               </Field>
               <Field label={t('register.passwordConfirmLabel')} htmlFor="fp-pw2">
-                <PasswordInput id="fp-pw2" autoComplete="new-password" value={pw2} invalid={match === false} onChange={(e) => setPw2(e.target.value)} />
+                <PasswordInput id="fp-pw2" autoComplete="new-password" value={pw2} invalid={match === false} onChange={(e) => { setPw2(e.target.value); setError(null); }} />
                 {match !== null && <span className="hg-match" data-ok={match}>{match ? <Check size={14} aria-hidden /> : null}{match ? t('common:auth.passwordMatch') : t('common:auth.passwordMismatch')}</span>}
               </Field>
               <Button type="submit" variant="primary" size="lg" block loading={busy} disabled={code.length !== 6 || pw.length < 10 || match !== true}>{t('forgot.reset')}</Button>

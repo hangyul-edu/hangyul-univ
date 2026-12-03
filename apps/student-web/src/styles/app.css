@@ -2207,3 +2207,28 @@ body { background: var(--hg-bg); }
 .sp-profile .pf-chapter .pf-row__title { font-size: var(--hg-text-md); line-height: 1.4; margin: 0; }
 
 @media (max-width: 359.98px) { .sv16-order__line .sv16-order__amount { align-items: flex-start; justify-items: start; text-align: start; } }
+
+/* Sequential verification (2026-12-03). One channel per screen: the destination, one obvious action, then the code with
+   its two clocks (validity · resend) on one quiet line. Done channels collapse into a single ✓ row. */
+.st-verify { display: grid; gap: var(--hg-space-4); }
+.st-verify__target { display: flex; align-items: center; gap: var(--hg-space-3); padding: var(--hg-space-3) var(--hg-space-4); border-radius: var(--hg-radius-lg); background: var(--hg-surface-warm); }
+.st-verify__icon { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: var(--hg-surface); color: var(--hg-primary-text); flex: none; }
+.st-verify__who { flex: 1 1 auto; min-width: 0; display: grid; gap: 2px; }
+.st-verify__value { font-weight: var(--hg-weight-semibold); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.st-verify__target > .hg-btn--link { flex: none; min-block-size: 44px; padding-inline: 4px; }
+.st-verify__code { display: grid; gap: var(--hg-space-2); }
+.st-verify__status { margin: 0 0 var(--hg-space-1); color: var(--hg-text-secondary); line-height: 1.5; }
+.st-verify__status svg { color: var(--hg-status-success-fg); vertical-align: -2px; }
+.st-verify__timers { display: flex; align-items: center; justify-content: space-between; gap: 4px var(--hg-space-3); flex-wrap: wrap; font-size: var(--hg-text-sm); color: var(--hg-text-secondary); min-height: 44px; }
+.st-verify__timers [data-urgent='true'] { color: var(--hg-status-warning-fg); }
+.st-verify__timers .hg-btn--link { min-height: 44px; }
+.st-verify__timers .hg-btn--link[disabled] { color: var(--hg-text-tertiary); opacity: 1; }
+.st-verify__done { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 14px; border-radius: var(--hg-radius-lg); background: var(--hg-status-success-bg); color: var(--hg-status-success-fg); font-weight: var(--hg-weight-medium); font-size: var(--hg-text-sm); animation: hg-notice-in 180ms ease-out; }
+.st-verify__done-val { margin-inline-start: auto; color: var(--hg-text-secondary); font-weight: var(--hg-weight-regular); overflow-wrap: anywhere; }
+.st-verify__dones { display: grid; gap: 8px; }
+.st-reg__actions { display: flex; gap: 10px; }
+.st-reg__actions > .hg-grow { flex: 1 1 auto; }
+.st-reg__back { justify-self: start; }
+.st-auth .hg-title-xl:focus { outline: none; }
+.st-auth .hg-title-xl:focus-visible { outline: 2px solid var(--hg-primary); outline-offset: 4px; border-radius: 4px; }
+@media (prefers-reduced-motion: reduce) { .st-verify__done { animation: none; } }

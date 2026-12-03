@@ -10,7 +10,7 @@
  */
 import { MARKETS, useTranslation } from '@hangyul/i18n';
 import { AppText, Button, MarketFlag, Sheet, TextField, theme } from '@hangyul/mobile-ui';
-import { countryName, flagEmoji, phoneCountries } from '@hangyul/utils';
+import { buildCountryIndex, countryName, flagEmoji, phoneCountries, searchCountries } from '@hangyul/utils';
 import { Check, ChevronDown, Eye, EyeOff, Search } from 'lucide-react-native';
 import { forwardRef, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Platform, Pressable, StyleSheet, TextInput, View, type TextInputProps } from 'react-native';
@@ -36,14 +36,15 @@ function CountryFlag({ code }: { code: string }) {
 
 export function StepDots({ step }: { step: Step }) {
   const { t } = useTranslation();
-  const idx = Math.max(0, PROGRESS_STEPS.indexOf(step === 'challenge' ? 'account' : (step as (typeof PROGRESS_STEPS)[number])));
+  const idx = step === 'done' ? PROGRESS_STEPS.length - 1 : Math.max(0, PROGRESS_STEPS.indexOf(step === 'challenge' ? 'account' : (step as (typeof PROGRESS_STEPS)[number])));
+  const label = (k: (typeof PROGRESS_STEPS)[number]) => (k === 'email' ? t('common:verify.emailTitle') : k === 'phone' ? t('common:verify.phoneTitle') : t(`mobile:signup.steps.${k}`));
   // Launch-final: the same progress as the web sign-up — one line ("2/4 · Verify") over four thin segments
   // (done = ink, current = tangerine, upcoming = hairline) instead of a row of numbered circles.
   return (
-    <View style={dots.wrap} accessibilityRole="progressbar" accessibilityLabel={t('mobile:signup.progress', { n: idx + 1, total: PROGRESS_STEPS.length, step: t(`mobile:signup.steps.${PROGRESS_STEPS[idx]}`) })}>
+    <View style={dots.wrap} accessibilityRole="progressbar" accessibilityLabel={t('mobile:signup.progress', { n: idx + 1, total: PROGRESS_STEPS.length, step: label(PROGRESS_STEPS[idx]) })}>
       <View style={dots.now} importantForAccessibility="no-hide-descendants">
         <AppText variant="caption" color={TANGERINE} weight="semibold">{`${idx + 1}/${PROGRESS_STEPS.length}`}</AppText>
-        <AppText variant="caption" color={theme.color.text} weight="semibold">{t(`mobile:signup.steps.${PROGRESS_STEPS[idx]}`)}</AppText>
+        <AppText variant="caption" color={theme.color.text} weight="semibold">{label(PROGRESS_STEPS[idx])}</AppText>
       </View>
       <View style={dots.row} importantForAccessibility="no-hide-descendants">
         {PROGRESS_STEPS.map((s, i) => (
@@ -105,18 +106,19 @@ const pw = StyleSheet.create({
 });
 
 // ------------------------------------------------------------------------------------------- phone
-export const PhoneField = forwardRef<TextInput, { country: string; local: string; onChange: (v: { country: string; local: string }) => void; error?: string | null; hint?: string | null; returnKeyType?: TextInputProps['returnKeyType']; onSubmitEditing?: () => void }>(
-  function PhoneField({ country, local, onChange, error, hint, returnKeyType, onSubmitEditing }, ref) {
+export const PhoneField = forwardRef<TextInput, { country: string; local: string; onChange: (v: { country: string; local: string }) => void; error?: string | null; hint?: string | null; returnKeyType?: TextInputProps['returnKeyType']; onSubmitEditing?: () => void; onBlur?: () => void }>(
+  function PhoneField({ country, local, onChange, error, hint, returnKeyType, onSubmitEditing, onBlur }, ref) {
     const { t, i18n } = useTranslation();
     const [open, setOpen] = useState(false);
     const [q, setQ] = useState('');
     const locale = i18n.language;
     const all = useMemo(() => phoneCountries((iso) => countryName(iso, locale)), [locale]);
+    // The same country search as every picker on web and native: `한국`, `Korea`, `KOR`, `+82`.
+    const index = useMemo(() => buildCountryIndex(all.map((c) => c.code), (code) => [countryName(code, locale), countryName(code, 'en'), countryName(code, 'ko')]), [all, locale]);
     const shown = useMemo(() => {
-      const s = q.trim().toLowerCase().replace(/^\+/, '');
-      if (!s) return all;
-      return all.filter((c) => c.name.toLowerCase().includes(s) || c.code.toLowerCase() === s || c.dial.startsWith(s) || countryName(c.code, 'en').toLowerCase().includes(s));
-    }, [all, q]);
+      const by = new Map(all.map((c) => [c.code, c]));
+      return searchCountries(index, q, { dial: true }).map((c) => by.get(c)!).filter(Boolean);
+    }, [all, index, q]);
     const dial = all.find((c) => c.code === country)?.dial ?? '';
     const preview = toE164Preview(country, local);
     return (
@@ -132,7 +134,7 @@ export const PhoneField = forwardRef<TextInput, { country: string; local: string
           <TextField
             ref={ref} containerStyle={{ flex: 1 }} label={t('mobile:signup.phone')} hideLabel value={local} onChangeText={(v) => onChange({ country, local: v })}
             keyboardType="phone-pad" autoComplete="tel-national" textContentType="telephoneNumber" placeholder={t('mobile:signup.phonePlaceholder')}
-            error={error} hint={hint ?? (preview ? t('mobile:signup.phonePreview', { e164: preview }) : null)} returnKeyType={returnKeyType} onSubmitEditing={onSubmitEditing}
+            error={error} hint={hint ?? (preview ? t('mobile:signup.phonePreview', { e164: preview }) : null)} returnKeyType={returnKeyType} onSubmitEditing={onSubmitEditing} onBlur={onBlur}
           />
         </View>
         <Sheet visible={open} title={t('mobile:signup.phoneCountryPick')} onClose={() => { setOpen(false); setQ(''); }} closeLabel={t('common:actions.close')}>

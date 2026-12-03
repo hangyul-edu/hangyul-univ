@@ -1,8 +1,19 @@
 import { z } from 'zod';
 
+import { isValidEmail } from './email';
+import { isValidMobile } from './phone';
+
+export * from './email';
+export * from './phone';
+export * from './fieldState';
+
+/** The one e-mail rule (web, native, every screen) as a schema. Keep no other e-mail regex anywhere. */
+export const emailSchema = z.string().trim().min(1, 'validation.required').refine(isValidEmail, 'validation.email');
+export const PASSWORD_MIN = 10;
+
 /** Shared form schemas (web + mobile). Messages are i18n keys resolved by the UI. */
 export const loginSchema = z.object({
-  email: z.string().trim().min(1, 'validation.required').email('validation.email'),
+  email: emailSchema,
   password: z.string().min(1, 'validation.required'),
 });
 export type LoginInput = z.infer<typeof loginSchema>;
@@ -10,14 +21,15 @@ export type LoginInput = z.infer<typeof loginSchema>;
 export const registerSchema = z
   .object({
     full_name: z.string().trim().min(1, 'validation.required').max(200),
-    email: z.string().trim().email('validation.email'),
+    email: emailSchema,
     phone_country: z.string().length(2, 'validation.required'),
-    phone_local: z.string().trim().min(6, 'validation.phone').max(20, 'validation.phone'),
-    password: z.string().min(10, 'validation.passwordLength').max(200),
+    phone_local: z.string().trim().min(1, 'validation.required').max(30, 'validation.phone'),
+    password: z.string().min(PASSWORD_MIN, 'validation.passwordLength').max(200),
     password_confirm: z.string().min(1, 'validation.required'),
     nationality: z.string().length(2, 'validation.required'),
   })
-  .refine((v) => v.password === v.password_confirm, { message: 'validation.passwordMismatch', path: ['password_confirm'] });
+  .refine((v) => !v.phone_local.trim() || isValidMobile(v.phone_country, v.phone_local), { message: 'validation.phone', path: ['phone_local'] })
+  .refine((v) => !v.password_confirm || v.password === v.password_confirm, { message: 'validation.passwordMismatch', path: ['password_confirm'] });
 export type RegisterInput = z.infer<typeof registerSchema>;
 
 const year = z.coerce.number().int().min(1950).max(2100);

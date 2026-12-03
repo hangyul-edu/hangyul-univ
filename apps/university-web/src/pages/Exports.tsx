@@ -60,13 +60,15 @@ function SaveConfigModal({ base, data, onClose }: { base: ExportPresetKey; data:
   const [name, setName] = useState('');
   const [cols, setCols] = useState<string[]>(preset.columns);
   const [filters, setFilters] = useState<Record<string, string>>({});
-  const [err, setErr] = useState<string | null>(null);
+  const [tried, setTried] = useState(false);
+  const check = () => (name.trim().length < 2 ? 'validation.required' : cols.length === 0 ? 'university:v8.ex.pickColumns' : null);
+  const err = tried ? check() : null;
   const m = useMutation({
     mutationFn: () => api.university.saveExportPreset({ name: name.trim(), base, columns: cols, filters }, scopeId),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['university', 'export-presets'] }); toast.success(t('university:v8.ex.saved')); onClose(); },
     onError: (e) => toast.error(errorText(e)),
   });
-  const submit = () => (name.trim().length < 2 ? setErr('validation.required') : cols.length === 0 ? setErr('university:v8.ex.pickColumns') : m.mutate());
+  const submit = () => { setTried(true); if (!check()) m.mutate(); };
   const set = (k: string, v: string) => setFilters((f) => { const n = { ...f }; if (v) n[k] = v; else delete n[k]; return n; });
   return (
     <Modal open onClose={onClose} title={t('university:v8.ex.saveTitle', { preset: t(`university:v8.ex.preset.${base}.title`) })}

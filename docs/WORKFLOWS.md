@@ -141,15 +141,50 @@ public site stopped being a funnel into a form; it did not stop being a way in.
 
 ## V22 registration and V21 plan purchase (current)
 
-**Registration** — four steps, one write. `POST /auth/signup/session` (Cloudflare Turnstile proof →
-signed session, header `X-Signup-Session`) → `POST /auth/verification/send` + `/verify` for an **e-mail code (SendGrid)** and a
-**mobile code (Twilio Messaging Service)** — HMAC-stored 6-digit codes, 5-minute TTL, 60-second resend, 5 attempts, Redis
-rate limits → `POST /auth/register` with `email_proof`, `phone_proof`, `password_confirm` and the granular consents
-(`TERMS`, `PRIVACY`, `CROSS_BORDER_VERIFICATION` required; `MARKETING` optional). **No account exists before the last
-call.** Development reads codes through `GET /auth/verification/peek/{id}` (404 in production). The native student app
-(`apps/student-mobile/src/signup/`) uses the same four endpoints. Provider credentials are environment variables. On
-the connected API (2026-11-28) Turnstile is **not** configured (`captcha.required: false`) and OTP delivery runs in
-`providers` mode; `npm run qa:identity-live` needs the credentials on the host running it and was not re-run.
+**Registration** — sequential and explicit (2026-12-03), one write. Account details → e-mail → phone → consents →
+complete; the rail reads "2 / 4 · 이메일 인증".
+
+1. `POST /auth/signup/session` (Cloudflare Turnstile proof → signed session, header `X-Signup-Session`).
+2. **E-mail:** nothing is sent on arrival. "인증메일 보내기" → `POST /auth/verification/send` (SendGrid) → code → `/verify`.
+3. **Phone:** reached only after the e-mail is verified; nothing is sent until "인증문자 보내기" → Twilio Messaging Service.
+   Never both channels at once, never from a mount, effect, re-render or Back/Forward.
+4. `POST /auth/register` with `email_proof`, `phone_proof`, `password_confirm` and the granular consents (`TERMS`,
+   `PRIVACY`, `CROSS_BORDER_VERIFICATION` required; `MARKETING` optional). **No account exists before this call.**
+
+Codes: HMAC-stored, 6 digits, valid 5 minutes, resend after 60 seconds, 5 attempts, Redis rate limits. The send
+response carries server truth (`state`, `expires_at`, `resend_available_at`, `server_time`, `expires_in`, `resend_in`),
+and the two clocks are shown separately ("인증번호 유효시간 04:59" · "재전송 00:59"). Editing the e-mail or number
+invalidates only that channel's proof. The draft (no passwords) survives a reload: `GET /auth/verification/{id}/status`
+(owner-only: same signup session or same user, else 404) restores verified channels.
+
+**Delivery truth.** A provider refusal at send time is normalised server-side (`services/verification.py`,
+`delivery_reason`) to `502 DELIVERY_FAILED {channel, reason, retryable, retry_after?, support_reference}`:
+
+- Reasons: `RECIPIENT_INVALID`, `RECIPIENT_UNREACHABLE`, `REGION_UNSUPPORTED`, `RECIPIENT_REJECTED`,
+  `SERVICE_CONFIG`, `UNREACHABLE`, `CARRIER_FAILED`.
+- The provider code, country, masked number and request id are recorded in `ops_events`. They are never shown to
+  the customer.
+- No cooldown is started after a failed send.
+
+"Accepted" is not "delivered". A later undelivered status arrives one of two ways:
+
+- the signed Twilio status callback;
+- when no callback can reach the host, the status endpoint reads the Message resource itself (every 4 seconds, for
+  180 seconds).
+
+Either way it turns the countdown into "인증문자가 전달되지 않았어요" with the right recovery: edit the number, or
+send again. Statuses only move forward.
+
+Customers see a reference (`HG-XXXXXX`) for delivery and server failures, so support can find the event. Development
+reads codes through `GET /auth/verification/peek/{id}` (404 in production). The native student app
+(`apps/student-mobile/src/signup/`) follows the same sequence and endpoints. Provider credentials are environment
+variables.
+
+On the connected API (2026-11-28):
+
+- Turnstile is **not** configured (`captcha.required: false`).
+- OTP delivery runs in `providers` mode.
+- `npm run qa:identity-live` needs the credentials on the host running it and was not re-run.
 
 **Plan purchase** — one-time, billing-key rail, priced by the payment method (KRW or USD list). `POST /me/orders` (plan code + method; at most one open plan order per student; records a versioned `PURCHASE_TERMS`
 consent; state `PAYMENT_METHOD_REQUIRED` or `BILLING_KEY_READY`) → a saved payment method, or `POST /me/payment-methods/registrations`

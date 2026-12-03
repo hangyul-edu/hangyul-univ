@@ -13,6 +13,7 @@ export * from './design-preview';
 export * from './route-scroll';
 export * from './university';
 export * from './identity';
+export * from './feedback';
 export * from './workflow';
 export * from './quickfit';
 export * from './university-v27';

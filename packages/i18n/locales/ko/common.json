@@ -467,7 +467,7 @@
   },
   "validation": {
     "required": "필수 항목입니다.",
-    "email": "올바른 이메일 주소를 입력하세요.",
+    "email": "올바른 이메일 주소를 입력해 주세요.",
     "passwordLength": "10자 이상 입력하세요.",
     "acceptTerms": "이용약관에 동의해 주세요.",
     "acceptPrivacy": "개인정보처리방침에 동의해 주세요.",
@@ -482,7 +482,10 @@
     "fileCount_one": "한 번에 {{count}}개만 추가할 수 있어요.",
     "fileCount_other": "한 번에 최대 {{count}}개까지 추가할 수 있어요.",
     "fileEmpty": "빈 파일이에요.",
-    "fileExtension": "파일 확장자가 파일 형식과 맞지 않아요. PDF, JPG, PNG, WEBP 파일을 올려 주세요."
+    "fileExtension": "파일 확장자가 파일 형식과 맞지 않아요. PDF, JPG, PNG, WEBP 파일을 올려 주세요.",
+    "emailOk": "사용할 수 있는 이메일 형식이에요.",
+    "phoneOk": "올바른 번호 형식이에요.",
+    "phoneFor": "{{country}} 휴대폰 번호 형식이 아니에요. 국가와 번호를 확인해 주세요."
   },
   "notify": {
     "agencyAssigned": "{{agency}}에서 지원을 도와드립니다.",
@@ -1309,5 +1312,126 @@
     "invalid": "입력한 내용 중 받을 수 없는 항목이 있어요. 확인 후 다시 시도해 주세요.",
     "rateLimited": "시도가 너무 많아요. 잠시 후 다시 시도해 주세요.",
     "notFound": "찾을 수 없어요. 삭제되었을 수 있어요."
+  },
+  "customerError": {
+    "reference": "문의 코드: {{ref}}",
+    "retry": "다시 시도",
+    "network": {
+      "title": "인터넷에 연결되지 않았어요",
+      "message": "인터넷 연결을 확인한 뒤 다시 시도해 주세요. 입력한 내용은 그대로 있어요."
+    },
+    "timeout": {
+      "title": "응답이 평소보다 늦어요",
+      "message": "잠시 후 다시 시도해 주세요. 입력한 내용은 그대로 있어요."
+    },
+    "rateLimit": {
+      "title": "요청이 너무 빠르게 반복됐어요",
+      "message": "잠시 후 다시 시도해 주세요.",
+      "messageIn": "{{time}} 후 다시 요청할 수 있어요."
+    },
+    "delivery": {
+      "title": "보내지 못했어요",
+      "message": "잠시 후 다시 시도해 주세요. 입력한 내용은 그대로 있어요."
+    },
+    "signupSession": {
+      "title": "가입 시간이 지났어요",
+      "message": "보안을 위해 가입 확인을 다시 시작해요. 입력한 내용은 그대로 있어요."
+    },
+    "session": {
+      "title": "로그인이 만료됐어요",
+      "message": "계속하려면 다시 로그인해 주세요."
+    },
+    "permission": {
+      "title": "이 작업을 할 권한이 없어요",
+      "message": "필요하다면 담당 팀에 문의해 주세요."
+    },
+    "notFound": {
+      "title": "찾을 수 없어요",
+      "message": "삭제되었거나 주소가 바뀌었을 수 있어요."
+    },
+    "conflict": {
+      "title": "그사이 내용이 바뀌었어요",
+      "message": "새로고침한 뒤 다시 시도해 주세요."
+    },
+    "tooLarge": {
+      "title": "파일이 너무 커요",
+      "message": "15MB 이하 파일을 올려 주세요."
+    },
+    "server": {
+      "title": "일시적인 문제가 생겼어요",
+      "message": "다시 시도해 주세요. 계속되면 아래 문의 코드와 함께 알려 주세요."
+    },
+    "validation": {
+      "title": "입력한 내용을 확인해 주세요",
+      "message": "받을 수 없는 항목이 있어요. 확인한 뒤 다시 시도해 주세요."
+    }
+  },
+  "verify": {
+    "emailIntro": "이 주소로 6자리 인증번호를 보내드려요.",
+    "phoneIntro": "이 번호로 6자리 인증번호를 문자로 보내드려요.",
+    "sendEmailCta": "인증메일 보내기",
+    "sendSmsCta": "인증문자 보내기",
+    "resendEmailCta": "인증메일 다시 보내기",
+    "resendSmsCta": "인증문자 다시 보내기",
+    "expiresIn": "인증번호 유효시간 {{time}}",
+    "resendWait": "재전송 {{time}}",
+    "emailSent": "{{target}}(으)로 인증메일을 보냈어요. 도착까지 잠시 걸릴 수 있어요. 받은편지함에 없다면 스팸함도 확인해 주세요.",
+    "smsSent": "{{target}}(으)로 인증문자를 전송했어요. 도착까지 잠시 걸릴 수 있어요.",
+    "smsDelivered": "{{target}}(으)로 인증문자가 전달됐어요.",
+    "emailVerified": "이메일 인증이 완료됐어요.",
+    "phoneVerified": "휴대폰 인증이 완료됐어요.",
+    "emailChanged": "이메일 주소를 변경했으므로 다시 인증해 주세요.",
+    "phoneChanged": "휴대폰 번호를 변경했으므로 다시 인증해 주세요.",
+    "failedTitle": {
+      "email": "인증메일을 보내지 못했어요",
+      "sms": "인증문자를 보내지 못했어요"
+    },
+    "undeliveredTitle": "인증문자가 전달되지 않았어요",
+    "expiredTitle": "인증번호가 만료됐어요",
+    "codeExpired": "인증번호가 만료됐어요. 새 인증번호를 요청해 주세요.",
+    "editNumber": "번호 수정",
+    "editEmail": "이메일 수정",
+    "sendAgain": "다시 보내기",
+    "passwordAgain": "보안을 위해 비밀번호를 다시 입력해 주세요. 완료한 인증은 그대로 유지돼요.",
+    "delivery": {
+      "CARRIER_FAILED": {
+        "sms": "통신사에서 문자를 전달하지 못했어요. 번호를 확인한 뒤 다시 시도해 주세요.",
+        "email": "메일이 전달되지 않았어요. 주소를 확인한 뒤 다시 시도해 주세요."
+      },
+      "UNREACHABLE": {
+        "sms": "현재 인증문자 전송이 원활하지 않아요. 잠시 후 다시 시도해 주세요. 입력한 내용은 그대로 있어요.",
+        "email": "현재 인증메일 전송이 원활하지 않아요. 잠시 후 다시 시도해 주세요. 입력한 내용은 그대로 있어요."
+      },
+      "RECIPIENT_INVALID": {
+        "sms": "휴대폰 번호를 다시 확인해 주세요. 국가번호와 번호가 맞는지 확인한 뒤 수정해 주세요.",
+        "email": "이 주소로는 메일을 보낼 수 없어요. 이메일 주소를 확인해 주세요."
+      },
+      "REGION_UNSUPPORTED": {
+        "sms": "이 번호로는 인증문자를 보낼 수 없어요. 국가번호와 휴대폰 번호를 확인하거나 다른 번호를 이용해 주세요.",
+        "email": "이 주소로는 메일을 보낼 수 없어요. 다른 이메일 주소를 써 주세요."
+      },
+      "SERVICE_CONFIG": {
+        "sms": "현재 인증문자 전송이 원활하지 않아요. 잠시 후 다시 시도해 주세요. 입력한 내용은 그대로 있어요.",
+        "email": "현재 인증메일 전송이 원활하지 않아요. 잠시 후 다시 시도해 주세요. 입력한 내용은 그대로 있어요."
+      },
+      "RECIPIENT_REJECTED": {
+        "email": "받는 쪽에서 메일을 거부했어요. 다른 이메일 주소를 써 주세요.",
+        "sms": "이 번호가 문자 수신을 거부하고 있어요. 수신 차단을 해제하거나 다른 번호를 써 주세요."
+      },
+      "RECIPIENT_UNREACHABLE": {
+        "email": "메일이 전달되지 않았어요. 잠시 뒤 다시 보내 주세요.",
+        "sms": "휴대폰이 꺼져 있거나 통신이 닿지 않는 것 같아요. 휴대폰을 확인한 뒤 다시 보내 주세요."
+      }
+    },
+    "codeLabel": "인증번호 6자리",
+    "verify": "인증하기",
+    "change": "변경",
+    "invalid": "인증번호가 올바르지 않아요.",
+    "attemptsLeft": "남은 시도 {{count}}회",
+    "tooMany": "틀린 횟수가 너무 많아요. 새 인증번호를 요청해 주세요.",
+    "consoleHint": "개발 환경: 인증번호가 실제로 발송되지 않습니다.",
+    "verificationExpired": "인증 유효시간이 지났어요. 다시 인증해 주세요.",
+    "emailTitle": "이메일 인증",
+    "phoneTitle": "휴대폰 인증"
   }
 }

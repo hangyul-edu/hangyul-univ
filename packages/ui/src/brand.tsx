@@ -2,7 +2,7 @@ import { HANGYUL_UNIV_BRAND, Check, ChevronDown, ExternalLink, Search, ShieldChe
 import type { BrandLogoColor } from '@hangyul/icons';
 import { changeLocale, translationQuality, useLocale, type Namespace } from '@hangyul/i18n';
 import type { Country, Freshness } from '@hangyul/types';
-import { countryName, cx, formatDate } from '@hangyul/utils';
+import { buildCountryIndex, countryName, cx, formatDate, searchCountries } from '@hangyul/utils';
 import { useMemo, useState, type ReactNode } from 'react';
 
 import { CountryFlag } from './locale-selector';
@@ -129,15 +129,17 @@ export function CountrySelect({ countries, value, onChange, label, placeholder, 
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(false);
   const selected = countries.find((c) => c.code === value);
+  // One search for every country picker (packages/utils/countrySearch): `한국` → 대한민국, `USA`, `KOR`, `Viet Nam`.
+  const index = useMemo(() => buildCountryIndex(countries.map((c) => c.code), (code) => {
+    const c = countries.find((x) => x.code === code);
+    return [countryName(code, locale), countryName(code, 'en'), countryName(code, 'ko'), c?.name_en, c?.name_native, c?.name_ko, ...(c?.aliases ?? [])];
+  }), [countries, locale]);
   const filtered = useMemo(() => {
-    const ql = q.trim().toLowerCase();
-    const list = countries.filter((c) => {
-      if (!ql) return true;
-      const local = countryName(c.code, locale).toLowerCase();
-      return local.includes(ql) || c.name_en.toLowerCase().includes(ql) || (c.name_native ?? '').toLowerCase().includes(ql) || (c.name_ko ?? '').includes(ql) || c.code.toLowerCase() === ql || c.aliases.some((a) => a.toLowerCase().includes(ql));
-    });
-    return priorityFirst ? list : [...list].sort((a, b) => countryName(a.code, locale).localeCompare(countryName(b.code, locale)));
-  }, [countries, q, locale, priorityFirst]);
+    const codes = searchCountries(index, q);
+    const by = new Map(countries.map((c) => [c.code, c]));
+    const list = codes.map((c) => by.get(c)).filter((c): c is Country => !!c);
+    return priorityFirst || q.trim() ? list : [...list].sort((a, b) => countryName(a.code, locale).localeCompare(countryName(b.code, locale)));
+  }, [countries, index, q, locale, priorityFirst]);
   return (
     <Popover
       open={open}

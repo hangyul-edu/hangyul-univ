@@ -92,7 +92,8 @@ export function BulkActions({ ids, rows, clear, total, filters }: { ids: string[
   const [category, setCategory] = useState<string>('BANK_STATEMENT');
   const [note, setNote] = useState('');
   const [due, setDue] = useState('');
-  const [err, setErr] = useState<string | null>(null);
+  const [tried, setTried] = useState(false);
+  const err = tried && note.trim().length < 3 ? 'validation.required' : null;
   const [exporting, setExporting] = useState(false);
   const reviewers = team.data ?? [];
   const [all, setAll] = useState(false);
@@ -138,8 +139,8 @@ export function BulkActions({ ids, rows, clear, total, filters }: { ids: string[
   };
 
   const submitRequest = () => {
-    if (note.trim().length < 3) { setErr('validation.required'); return; }
-    setErr(null);
+    setTried(true);
+    if (note.trim().length < 3) return;
     m.mutate('document-request');
   };
 

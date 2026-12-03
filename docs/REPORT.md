@@ -1,6 +1,6 @@
 # Hangyul Univ — Launch Report
 
-> **Current as of 2026-11-29, final pre-launch pass** (on top of the 2026-11-22 product-excellence pass, the exhaustive pass `94641a8d` and owner pass 261119, `docs/owner/개선사항_261119.pdf`). Earlier baselines: owner pass `1a02e262`, final product pass `1e2fba85`, launch pass `e3f0e0f4`. Evidence: [`qa/launch-final/excellence/`](qa/launch-final/excellence/README.md) and [`qa/launch-final/exhaustive/`](qa/launch-final/exhaustive/). This is the current-state launch report. It replaces the
+> **Current as of 2026-12-03, premium error-experience and identity pass** (on top of the 2026-11-29 final pre-launch pass, the 2026-11-22 product-excellence pass, the exhaustive pass `94641a8d` and owner pass 261119, `docs/owner/개선사항_261119.pdf`). Earlier baselines: owner pass `1a02e262`, final product pass `1e2fba85`, launch pass `e3f0e0f4`. Evidence: [`qa/launch-final/excellence/`](qa/launch-final/excellence/README.md) and [`qa/launch-final/exhaustive/`](qa/launch-final/exhaustive/). This is the current-state launch report. It replaces the
 > 20,000-line version-by-version record (V1–V32), which remains in git history
 > (`git log -- docs/REPORT.md`; last full version at commit `fd2f4ba7`). Everything in this file is meant to be true
 > today; when something changes, edit the statement instead of appending a dated section.
@@ -330,6 +330,31 @@ Lab figures 2026-11-21 (final builds, local static server, 4× CPU throttle, col
 measured page (University overview and analytics fixed from 0.65 / 0.48). Operations Today at 1,071 students (0.3–0.6 s) was
 last measured in V26–V31 and not re-measured — no seeded scale database on this machine.
 
+### Identity verification and customer errors (2026-12-03)
+
+The owner reported four defects on production sign-up:
+
+- an e-mail error that stayed red after the address was fixed;
+- e-mail and SMS codes sent automatically, together;
+- an SMS that never arrived while the countdown kept running;
+- country search that did not find 대한민국 from "Korea" or "한국".
+
+Root causes and fixes:
+
+| Defect | Root cause | Fix |
+|---|---|---|
+| Stale field errors | Errors were written to state on submit and never cleared on edit (sign-up, shared login, staff logins, forgot-password, four University modals) | Errors derived from current values (`useFormFields`, `zodFieldErrors`); first invalid field focused on submit |
+| Automatic double send | The verification step sent both channels from an effect when it mounted | Sequential steps (account → e-mail → phone → consent), each sent only by its own button; in-flight guard; same on native |
+| Silent SMS failure | The provider accepted the text, its later "undelivered" status could not reach a dev host, and the UI counted down regardless | Server-truth states and timers; a status endpoint that also reads the Twilio Message resource; normalised refusal reasons with recovery actions and an `HG-` support reference |
+| Country search | Plain substring match on one localized name | One shared index of names in three languages, aliases, ISO alpha-2/alpha-3 codes and calling codes |
+
+Evidence:
+
+- API: `server/tests/test_identity_delivery.py`.
+- Unit: `apps/student-web/src/lib/identity-ux.test.ts` (47) and native `src/signup` (17).
+- Browser: `e2e/verification-ux.spec.ts` (owner cases A–F), screenshots in `qa/launch-final/premium-errors/shots/`.
+- Copy: the new strings are in all 21 selectable student locales (AI-translated, not human-reviewed).
+
 ## 6. Current security
 
 Implemented and tested in the repository ([SECURITY.md](SECURITY.md)):
@@ -543,7 +568,7 @@ Full list with owners: [ROADMAP.md](ROADMAP.md).
 | 1 | No durable production API host: `/api` reaches a server reporting `HG_ENV=development` through an ngrok tunnel; `api.univ.talkhangyul.com` fails TLS (both measured 2026-11-28) | Infrastructure |
 | 3 | ~~Design Preview flag ON~~ — **off since 2026-11-28**; `release:preview-gate -- --launch --bundles off` passes | Done |
 | 4 | Live payments (2026-11-29): four methods implemented with KRW and USD price lists; **nothing live**. No live credentials and no production payment host are reachable; no real charge was made. International card: Toss documents no foreign-card billing. `release:payment-gate` FAILs on configuration only. Refund schedule, upgrade rule and KRW add-on prices undecided — [`payments/BILLING.md`](payments/BILLING.md) §6–7 | Owner / Toss |
-| 5 | Identity: **Turnstile is not configured on the connected API** (`/auth/signup/config` → `captcha.required: false`, 2026-11-28), so sign-up has no bot protection; OTP `delivery_mode` is `providers`, but live SendGrid/Twilio delivery was not re-verified (it needs a real recipient) | Owner |
+| 5 | Identity: **Turnstile is not configured on the connected API** (`/auth/signup/config` → `captcha.required: false`, 2026-11-28), so sign-up has no bot protection. Live SendGrid/Twilio delivery, and a real undelivered SMS reaching the customer, were not verified (they need a real recipient on the owner's host). The 2026-12-03 server changes (status endpoint, normalised refusals) take effect only once the owner's API host pulls and restarts | Owner |
 | 6 | Legal: ten company identity fields, counsel review, retention periods | Owner / counsel |
 | 7 | Independent penetration test | Owner |
 | 8 | iOS not built; Android to be rebuilt with the Play upload key | Owner |
@@ -604,3 +629,4 @@ One line per pass; detail is in git history (`git log`, and earlier versions of 
 | Launch pass (`e3f0e0f4`) | 2026-11-18 | Shared gutter/container tokens and control states; sign-up verification and footer rebuilt; 25 visual defects fixed; Design Preview mode; direct-operation copy in every locale; docs consolidated to 19 root files; historical QA output removed; this report rewritten |
 | Channel Talk | 2026-11-27 | Marketing site (univ.talkhangyul.com) gets Channel Talk customer support from the same workspace as talkhangyul.com: anonymous boot, messenger language follows the site (`ko`/`ja`, otherwise `en`), loaded once after `load`/idle, fails silently. Student, Operations, University and native apps are excluded (`npm run qa:channel-talk`). |
 | Data / payment corrective | 2026-11-28 | Public university pages never show research states ("아직 확인되지 않음" was on 425/425 pages): verified fact → the university's own topic page → nothing, in one shared renderer; Student research-state copy rewritten as what the team will do (21 locales); `FreshnessBadge` customer/staff audiences; `npm run qa:customer-copy` (source + rendered). Payments re-measured per method (nothing live; 3 of 4 methods blocked by the Toss contract). Design Preview off for the release build. Release tooling made honest (`release:check`, `qa:leak`). |
+| Premium error / identity pass | 2026-12-03 | Sequential, explicit e-mail → phone verification with server-truth timers; Twilio/SendGrid refusals and late undelivered statuses in customer words with recovery and `HG-` references; derived (never stale) form validation across sign-up, logins and University modals; per-country phone validation (E.164); country search by aliases and ISO/calling codes; one `customerError` model and calm `Notice` component |

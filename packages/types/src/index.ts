@@ -136,7 +136,18 @@ export interface SignupConfig {
   password: { min_length: number };
   consents: { items: ConsentCatalogueItem[]; purchase: ConsentCatalogueItem; policy_effective_on: string | null; canonical_locale: string };
 }
-export interface VerificationSent { challenge_id: string; channel: 'EMAIL' | 'SMS'; target_masked: string; expires_in: number; resend_in: number; delivery: 'sent' | 'console' }
+/** Delivery reasons the API normalises provider failures into (never the provider's own code or text). */
+export type DeliveryReason = 'RECIPIENT_INVALID' | 'REGION_UNSUPPORTED' | 'RECIPIENT_REJECTED' | 'RECIPIENT_UNREACHABLE' | 'CARRIER_FAILED' | 'UNREACHABLE' | 'SERVICE_CONFIG';
+/** Server truth for one verification challenge (send answer and `GET /auth/verification/{id}/status`). */
+export interface VerificationSent {
+  challenge_id: string; channel: 'EMAIL' | 'SMS'; target_masked: string; expires_in: number; resend_in: number; delivery: 'sent' | 'console';
+  /** sent = accepted by the provider (not proof of arrival) · delivered = the carrier confirmed · failed = will not arrive. */
+  state?: 'sent' | 'delivered' | 'failed' | 'expired' | 'verified'; verified?: boolean;
+  expires_at?: string; resend_available_at?: string; server_time?: string;
+  reason?: DeliveryReason; retryable?: boolean; support_reference?: string;
+  /** Only on a status read for a verified sign-up challenge: a fresh proof so a reload keeps the verification. */
+  proof?: string;
+}
 export interface VerificationVerified { verified: true; channel: 'EMAIL' | 'SMS'; proof: string; proof_expires_in: number }
 export interface RegisterBody {
   email: string; email_proof: string; phone: string; phone_country: string; phone_proof: string;

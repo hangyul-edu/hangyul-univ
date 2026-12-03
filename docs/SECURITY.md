@@ -124,6 +124,19 @@ Run `cd server && .venv/bin/python -m scripts.v29_prod_readiness` for the live p
 
 **Monitoring.** `ops_events` records API 5xx, job failures, payment transport errors, verification-delivery failures, scan errors and detections, each written in its own transaction. The optional `HG_ALERT_WEBHOOK_URL` sends at most one alert per kind per `HG_ALERT_MIN_INTERVAL_SECONDS`. The payload is built from an allow-list and redacted, so it never carries document content, OTPs, card data or secrets. `GET /api/v1/hq/ops/health` is for Hangyul staff only. Logs are JSON lines in production (`HG_LOG_FORMAT`).
 
+**Delivery failures and support references (2026-12-03).**
+
+- An unhandled exception returns `{"detail":{"code":"SERVER_ERROR","message":…,"support_reference":"HG-XXXXXX"}}` and
+  never a stack trace. The same reference is in the log line and in the `API_5XX` event.
+- A refused e-mail or SMS is recorded as `DELIVERY_FAILED` with internal diagnostics only: provider code, country,
+  masked number, request id. Never the code, the full number or provider text.
+- The customer gets a reason category and the reference. The reference is derived from the challenge id, so it
+  carries no personal data.
+- Twilio status callbacks are accepted only with a valid `X-Twilio-Signature` (403 otherwise).
+- `GET /auth/verification/{id}/status` answers only the signup session or user that owns the challenge (404
+  otherwise). Its `expired` state is time-based, so a send to an existing account is indistinguishable from any
+  other (no enumeration).
+
 **CSP and `unsafe-inline` for styles.** `script-src` never allows inline script: the builds emit one external module script, and `check-csp.mjs` fails on any inline `<script>` or `on*=` handler. `style-src` keeps `'unsafe-inline'` because:
 
 - the Toss Payments SDK and Cloudflare Turnstile inject `<style>` elements;

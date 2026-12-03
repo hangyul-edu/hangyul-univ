@@ -116,7 +116,7 @@ their route component and load with its chunk); student `app.css`; agency and un
   red, and must not move the layout by more than a line.
 - **Phones get their own composition.** No two-column desktop form squeezed into a narrow screen: e.g. the sign-up
   verification card stacks code field → full-width Verify below 480 px; the registration stepper is one line
-  ("2/4 · Verify") over four segments; operational tables render as priority-field cards (`DataTable renderCard`).
+  ("2 / 4 · 이메일 인증") over four segments; operational tables render as priority-field cards (`DataTable renderCard`).
 - **Light only.** `color-scheme: only light` (tokens + `<meta name="color-scheme">`) stops device auto-dark from
   repainting the product.
 - **Gates:** `npm run qa:launch-matrix` fails on any page-level horizontal overflow
@@ -253,6 +253,36 @@ styles, the console surface). Page CSS composes these; it does not restate colou
 - **Documents:** every row says its state in words with a semantic icon; attention states carry colour and weight, complete
   states are quiet. The action on a document that needs correction is the primary button.
 - On wide screens a message list opens its newest conversation; an empty "pick one" pane is not a starting state.
+
+## Forms and customer errors (2026-12-03)
+
+- **Validation is derived, never stored.** A field's error is computed from its current value on every render
+  (`useFormFields` in `@hangyul/ui`, `zodFieldErrors` / `fieldStatus` in `@hangyul/validation`).
+  - It shows after blur or a submit attempt. It disappears the moment the value is corrected, and comes back the
+    moment it breaks again.
+  - A server field error applies only to the value it was about (`liveServerError`).
+  - Submit focuses and scrolls to the first invalid control.
+  - The same rule is used in the shared login, the staff logins, forgot-password, sign-up and the University modals.
+  - `setErrors(...)` on submit with no clearing on edit is the defect this rule replaces.
+- **One e-mail rule** (`isValidEmail`, zod-free in `@hangyul/validation/src/email`) and **one phone rule** per
+  country (`isValidMobile` / `toE164`, libphonenumber metadata). Store E.164. No other e-mail regex anywhere.
+- **Country search by intent** — `buildCountryIndex` / `searchCountries` in `@hangyul/utils`.
+  - Matches localized, English and Korean names, aliases, alpha-2 and alpha-3 codes; phone pickers also match
+    calling codes.
+  - 한국 / 대한민국 / Korea / South Korea / Republic of Korea / KR / KOR → 대한민국.
+  - Every country picker uses it.
+- **Customer errors** go through `customerError(e)` (`@hangyul/i18n`). It returns a kind (`validation`, `delivery`,
+  `rate_limit`, `network`, `timeout`, `session`, `permission`, `conflict`, `not_found`, `provider`, `payment`,
+  `upload`, `server`) with a translated title, message, retryability and support reference.
+  - A request that never reached Hangyul is a connection problem, not a provider failure.
+  - Rate limits show the server's wait as mm:ss.
+  - Never show `error.message`, HTTP status text, provider codes or provider text.
+- **Placement.**
+  - Field problems go under the field (`FieldFeedback`, `aria-invalid` + `aria-describedby`, `role="alert"`).
+  - An action that failed gets a persistent `Notice` / `ErrorNotice` next to it. The Notice has a calm white
+    surface, a hairline tinted border, one obvious recovery action and an optional reference.
+  - Page-level failures use the service-unavailable state.
+  - Toasts are only for confirmations, never for a failure the customer must act on.
 
 ## Design Preview mode
 

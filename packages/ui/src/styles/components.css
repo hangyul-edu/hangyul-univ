@@ -941,3 +941,27 @@ button.hg-check-item { background: none; border: 0; width: 100%; text-align: sta
   .hg-switch::before { content: ''; position: absolute; inset-inline: -6px; inset-block: 50%; block-size: 44px; transform: translateY(-50%); }
   .hg-logo { min-block-size: 44px; }
 }
+
+/* Premium error experience (2026-12-03): a calm, persistent notice next to the action that failed. White surface, a
+   hairline border tinted by the tone, a 3 px accent — readable, recoverable, never a red slab or a vanishing toast. */
+.hg-notice { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 10px; padding: 14px 16px; border-radius: var(--hg-radius-lg);
+  background: var(--hg-surface); border: 1px solid color-mix(in srgb, var(--b-solid, var(--hg-border)) 30%, var(--hg-border));
+  box-shadow: inset 3px 0 0 var(--b-solid, var(--hg-border)); color: var(--hg-text); outline: none; animation: hg-notice-in 160ms ease-out; }
+.hg-notice:focus-visible { box-shadow: inset 3px 0 0 var(--b-solid, var(--hg-border)), var(--hg-shadow-focus); }
+.hg-notice.hg-tone-info { --b-solid: var(--hg-status-info-solid); }
+.hg-notice.hg-tone-success { --b-solid: var(--hg-status-success-solid); --b-fg: var(--hg-status-success-fg); }
+.hg-notice.hg-tone-warning { --b-solid: var(--hg-status-warning-solid); --b-fg: var(--hg-status-warning-fg); }
+.hg-notice__icon { width: 18px; height: 18px; margin-top: 1px; color: var(--b-fg, var(--hg-text-secondary)); }
+.hg-notice__body { min-width: 0; display: grid; gap: 4px; }
+.hg-notice__title { margin: 0; font-size: var(--hg-text-base); font-weight: var(--hg-weight-semibold); line-height: 1.4; overflow-wrap: anywhere; }
+.hg-notice__text { font-size: var(--hg-text-sm); color: var(--hg-text-secondary); line-height: 1.55; overflow-wrap: anywhere; }
+.hg-notice__foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 8px; }
+.hg-notice__ref { font-size: var(--hg-text-xs); color: var(--hg-text-tertiary); font-variant-numeric: tabular-nums; letter-spacing: 0.02em; user-select: all; }
+@keyframes hg-notice-in { from { opacity: 0; transform: translateY(-2px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .hg-notice { animation: none; } }
+
+/* Field messages: one line under the control, error / restrained success / hint in the same slot (no jump). */
+.hg-field-msg { font-size: var(--hg-text-sm); line-height: 1.45; min-height: 1.45em; }
+.hg-field-ok { display: inline-flex; align-items: center; gap: 6px; font-size: var(--hg-text-sm); line-height: 1.45; color: var(--hg-status-success-fg); }
+.hg-field-ok svg { flex: none; }
+.hg-input[data-status='valid'], .hg-phone[data-status='valid'] .hg-phone__local { border-color: color-mix(in srgb, var(--hg-status-success-solid) 45%, var(--hg-control-secondary-border)); }

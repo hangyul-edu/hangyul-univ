@@ -129,8 +129,15 @@ function RequestDocumentsModal({ app, onClose, onSent }: { app: Detail; onClose:
   const [label, setLabel] = useState('');
   const [note, setNote] = useState('');
   const [due, setDue] = useState('');
-  const [err, setErr] = useState<{ label?: string; note?: string }>({});
+  const [tried, setTried] = useState(false);
   const effectiveLabel = label.trim() || (category !== 'OTHER' ? t(`common:docCategory.${category}`) : '');
+  const check = () => {
+    const e: { label?: string; note?: string } = {};
+    if (effectiveLabel.length < 2) e.label = 'validation.required';
+    if (note.trim().length < 3) e.note = 'validation.required';
+    return e;
+  };
+  const err = tried ? check() : {};
   const m = useMutation({
     mutationFn: () => api.applications.requestDocument(app.id, { label: effectiveLabel, note: note.trim(), category: category as never, due_date: due || undefined }),
     onSuccess: () => {
@@ -144,11 +151,8 @@ function RequestDocumentsModal({ app, onClose, onSent }: { app: Detail; onClose:
     onError: (e) => toast.error(errorText(e)),
   });
   const submit = () => {
-    const e: typeof err = {};
-    if (effectiveLabel.length < 2) e.label = 'validation.required';
-    if (note.trim().length < 3) e.note = 'validation.required';
-    setErr(e);
-    if (!Object.keys(e).length) m.mutate();
+    setTried(true);
+    if (!Object.keys(check()).length) m.mutate();
   };
   return (
     <Modal open onClose={onClose} title={t('university:request.title')} description={t('university:request.description', { student: app.student?.full_name ?? '' })}
@@ -275,7 +279,7 @@ function MessageModal({ app, onClose }: { app: Detail; onClose: () => void }) {
     <Modal open onClose={onClose} title={t('university:message.title')} description={t('university:message.description', { agency: app.agency?.name ? orgName(app.agency.name, 'staff') : t('university:agencies.direct') })}
       footer={<><Button onClick={onClose}>{t('common:actions.cancel')}</Button><Button variant="primary" loading={m.isPending} onClick={() => (subject.trim() && body.trim() ? m.mutate() : setErr('validation.required'))}>{t('common:actions.send')}</Button></>}>
       <div className="hg-stack">
-        <Field label={t('university:message.subject')} htmlFor="msg-subj"><Input id="msg-subj" maxLength={200} value={subject} onChange={(e) => setSubject(e.target.value)} /></Field>
+        <Field label={t('university:message.subject')} htmlFor="msg-subj"><Input id="msg-subj" maxLength={200} value={subject} onChange={(e) => { setSubject(e.target.value); setErr(null); }} /></Field>
         <Field label={t('university:message.body')} htmlFor="msg-body" error={err ?? undefined}>
           <Textarea id="msg-body" rows={5} maxLength={8000} value={body} onChange={(e) => { setBody(e.target.value); setErr(null); }} invalid={!!err} />
         </Field>
