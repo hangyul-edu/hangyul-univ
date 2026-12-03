@@ -362,6 +362,16 @@ export function createApiClient(cfg: ApiClientConfig) {
       payOrder: (orderId: string, body: { payment_method_id?: string | null; amount_minor: number; currency: string; one_time_confirmed: true }) =>
         post<T.PaymentResult>(`/me/orders/${orderId}/pay`, body),
       order: (orderId: string) => get<T.PaymentResult>(`/me/orders/${orderId}`),
+      // ---- payments: the international-card ONE-TIME rail (Toss's hosted window, confirmed once by the server).
+      /** Open one attempt at paying the order in the window. Echoes the amount shown; the server checks and discards it. */
+      startCheckout: (orderId: string, body: { amount_minor: number; currency: string; one_time_confirmed: true; locale?: string; return_to?: 'web' | 'app' }) =>
+        post<T.CheckoutStart | T.PaymentResult>(`/me/orders/${orderId}/checkout`, { kind: 'FOREIGN_CARD', ...body }),
+      /** Back from the window with a success: exactly what Toss put on the URL. The server confirms once. 202 = still checking. */
+      confirmCheckout: (attemptId: string, body: { payment_key: string; order_id: string; amount: string }) =>
+        post<T.PaymentResult>(`/me/checkout/${attemptId}/confirm`, body),
+      /** Back from the window with a failure. The answer is a customer-safe category, never the provider's code. */
+      failCheckout: (attemptId: string, body: { code: string | null; message: string | null }) =>
+        post<{ code: T.CheckoutFailure; attempt_status: string; order: T.PaymentResult }>(`/me/checkout/${attemptId}/fail`, body),
       orders: () => get<{ id: string; product_code: string; product_name: string; status: string; amount_minor: number; currency: string; paid_at: string | null }[]>('/me/orders'),
       offers: () => get<{ items: T.StudentOffer[] }>('/me/offers'),
       assignment: () => get<{ organization: string; organization_id: string; counselor: T.PublicUser | null; languages: string[]; since: string } | null>('/me/assignment'),

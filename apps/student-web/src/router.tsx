@@ -70,6 +70,8 @@ export const routes: RouteObject[] = [
       // from them, so they are a contract, not a convenience. They sit inside the authenticated shell
       // because confirming a payment requires the session that created the order.
       { path: 'services/payment-methods/return', lazy: async () => ({ Component: (await import('./pages/PaymentReturn')).default }) },
+      // The international-card one-time window returns here (`?attempt=…&result=success|fail`, plus Toss's own query).
+      { path: 'services/payment/return', lazy: async () => ({ Component: (await import('./pages/CheckoutReturn')).default }) },
       { path: 'support', ...page(() => import('./pages/Support')) },
       { path: 'profile', ...page(() => import('./pages/Profile')) },
       { path: 'settings', ...page(() => import('./pages/Settings')) },

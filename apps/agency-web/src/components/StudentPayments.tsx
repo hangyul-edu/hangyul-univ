@@ -18,7 +18,7 @@ import { RefundModal } from './RefundModal';
 
 const TONE: Record<string, 'success' | 'warning' | 'info' | 'danger' | 'neutral'> = {
   PAID: 'success', PARTIALLY_REFUNDED: 'warning', REFUNDED: 'neutral', FAILED: 'danger', CANCELLED: 'neutral',
-  PENDING: 'warning', PAYMENT_METHOD_REQUIRED: 'warning', BILLING_AUTH_PENDING: 'warning', BILLING_KEY_READY: 'warning', CHARGING: 'info',
+  PENDING: 'warning', PAYMENT_METHOD_REQUIRED: 'warning', BILLING_AUTH_PENDING: 'warning', BILLING_KEY_READY: 'warning', CHECKOUT_READY: 'warning', CHECKOUT_PENDING: 'warning', CHARGING: 'info',
 };
 
 export function StudentPayments({ studentId }: { studentId: string }) {

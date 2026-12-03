@@ -15,7 +15,7 @@ import { formatDate } from '@hangyul/utils';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 
-import { failureCode, failureKey, KIND_LABEL, openPaymentMethodRegistration } from '../lib/billing';
+import { failureCode, failureKey, KIND_LABEL, openPaymentMethodRegistration, railOf } from '../lib/billing';
 import { useT } from '../lib/i18n';
 import { methodLabel } from './PaymentCheckout';
 
@@ -65,7 +65,8 @@ export function PaymentMethods() {
   };
 
   const items = q.data?.saved ?? [];
-  const kinds = (q.data?.methods ?? []).filter((m) => m.available).map((m) => m.kind);
+  // Only billing-key methods can be saved; an international card pays once in the provider window and is never added here.
+  const kinds = (q.data?.methods ?? []).filter((m) => m.available && railOf(m.kind, m.rail) === 'BILLING_KEY').map((m) => m.kind);
   // Nothing to manage and nothing that could be added: the section would be an empty box, so it is not shown.
   if (q.isLoading || (items.length === 0 && kinds.length === 0)) return null;
 

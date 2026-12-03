@@ -1,19 +1,23 @@
 /**
- * Opening Toss's hosted **payment-method registration** window, and reading its answer.
+ * Opening Toss's hosted windows, and reading their answers. The only place in the student app that touches a
+ * payment SDK. It opens exactly two things, one per rail, and decides nothing:
  *
- * This is the only place in the student app that touches a payment SDK, and it does exactly one thing:
- * `requestBillingAuth`. It cannot take a payment — there is no `requestPayment` call in this app at all.
- * Every purchase is: register a method here → the server issues and seals the credential → the student
- * confirms the one-time amount → the server charges it once. Hangyul renders no card field; the card is
- * typed into Toss's window and never reaches this origin.
+ *   * `requestBillingAuth` — register a Korean card / Toss Pay / Naver Pay (the billing-key rail). Registering charges
+ *     nothing; the student then confirms the one-time amount and the server charges the saved method once.
+ *   * `requestPayment` — the **one-time** window for an international card (`card.useInternationalCardOnly`). It only
+ *     authenticates the card: nothing is charged until the server confirms that payment once, after the return.
  *
- * Nothing is hard-coded: the SDK URL, the merchant's public client key, the customer key and both return
- * URLs come from `POST /me/payment-methods/registrations`, so the server owns which merchant is in use.
+ * Hangyul renders no card field; the card is typed into Toss's window and never reaches this origin. Nothing is
+ * hard-coded: SDK URL, public client key, customer key, amount, order id and return URLs all come from the server, so
+ * the server owns which merchant is in use and what is asked for.
  */
-import type { PaymentMethodKind, PaymentRegistration } from '@hangyul/types';
+import type { CheckoutStart, PaymentMethodKind, PaymentRail, PaymentRegistration } from '@hangyul/types';
 
 type BillingAuth = (args: Record<string, unknown>) => Promise<void>;
-type TossPaymentsFn = (clientKey: string) => { payment: (o: { customerKey: string }) => { requestBillingAuth: BillingAuth } };
+type RequestPayment = (args: Record<string, unknown>) => Promise<void>;
+type TossPaymentsFn = (clientKey: string) => {
+  payment: (o: { customerKey: string }) => { requestBillingAuth: BillingAuth; requestPayment: RequestPayment };
+};
 
 declare global {
   interface Window { TossPayments?: TossPaymentsFn }
@@ -58,6 +62,35 @@ export async function openPaymentMethodRegistration(r: PaymentRegistration): Pro
     ...(r.customer_name ? { customerName: r.customer_name } : {}),
     ...(r.customer_email ? { customerEmail: r.customer_email } : {}),
   });
+}
+
+/**
+ * Leave for the international-card one-time window. Resolves only if it could not be opened — on success the browser
+ * navigates to Toss and comes back at the server's `successUrl` (or `failUrl`). `request` is the server's, passed through.
+ */
+export async function openOneTimeCheckout(c: CheckoutStart): Promise<void> {
+  await loadSdk(c.sdk);
+  const toss = window.TossPayments;
+  if (!toss) throw new Error('payment_sdk_unavailable');
+  // The current tab: an iframe cannot host an issuer's 3-D Secure page reliably, and the return page settles the result.
+  await toss(c.client_key).payment({ customerKey: c.customer_key }).requestPayment({ ...c.request, windowTarget: 'self' });
+}
+
+/** Which rail a kind of method pays on. The server says so; older servers did not, and only the card abroad is one-time. */
+export function railOf(kind: PaymentMethodKind, stated?: PaymentRail | null): PaymentRail {
+  return stated ?? (kind === 'FOREIGN_CARD' ? 'CHECKOUT' : 'BILLING_KEY');
+}
+
+/** The one-time window's outcome categories (mapped by the server; never the provider's own code). */
+const CHECKOUT_FAILURES = new Set(['PAYMENT_CANCELLED', 'CARD_DECLINED', 'AUTH_FAILED', 'PROVIDER_UNAVAILABLE', 'PAYMENT_FAILED']);
+
+/** A calm title and a one-sentence reason for a window that did not end in a payment (i18n keys). */
+export function checkoutFailure(code: string | null | undefined): { title: string; reason: string } {
+  const c = code && CHECKOUT_FAILURES.has(code) ? code : 'PAYMENT_FAILED';
+  return {
+    title: c === 'PAYMENT_CANCELLED' ? 'billing.checkout.title.PAYMENT_CANCELLED' : 'billing.checkout.title.default',
+    reason: `billing.checkout.reason.${c}`,
+  };
 }
 
 /**

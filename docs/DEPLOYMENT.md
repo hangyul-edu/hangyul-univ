@@ -24,7 +24,7 @@ API host and a seeded programme catalogue are open launch blockers. It is neithe
 "production API fully live".
 
 **The API host must be updated by hand.** Vercel deploys the web apps only. On the API host: pull, `npm run db:migrate` (head
-`v35krwprices01`), restart API and worker. Until then the new web apps work against the previous API (they show and sell only
+`v36fcheckout01`), restart API and worker. Until then the new web apps work against the previous API (they show and sell only
 the price list the API serves, and never draw the demo-payment button on a public host).
 
 Verified responses through `https://app.univ.talkhangyul.com`:
@@ -180,8 +180,10 @@ The same generator holds the `/api` rewrite target (`API_ORIGIN`), which current
 7. Native: rebuild Android from current source with the Play upload key; build iOS (Apple/EAS credentials) —
    [`mobile/STORE_READINESS.md`](mobile/STORE_READINESS.md).
 
-8. Payments (after 1–4, on the production host only): run migrations to `v35krwprices01` (KRW prices); install the three live Toss
-   billing merchants (`HG_TOSS_{DOMESTIC,FOREIGN,EASYPAY}_BILLING_{MID,CLIENT_KEY,SECRET_KEY,SECURITY_KEY,CURRENCY}`),
+8. Payments (after 1–4, on the production host only): run migrations to `v36fcheckout01`; install the two live Toss
+   billing merchants (`HG_TOSS_{DOMESTIC,EASYPAY}_BILLING_{MID,CLIENT_KEY,SECRET_KEY,SECURITY_KEY,CURRENCY}`) and the
+   international-card one-time window merchant (`HG_TOSS_FOREIGN_CHECKOUT_{MID,CLIENT_KEY,SECRET_KEY,SECURITY_KEY,CURRENCY}`,
+   a USD MID that is not a `bill_*` MID; `*_FILE` secret mounts work for every key),
    `HG_PAYMENT_TOKEN_ENCRYPTION_KEY`, `HG_PAYMENT_PROVIDER=toss`, `HG_TOSS_ENV=live`,
    `HG_TOSS_RETURN_ORIGIN=https://app.univ.talkhangyul.com` into the host's secret store (never a Vercel variable, never
    a file in the tree); register `https://<api-origin>/api/v1/payments/webhooks/toss` in each Toss merchant console;

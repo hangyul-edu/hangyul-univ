@@ -1,9 +1,9 @@
 {
-  "_comment": "Non-secret evidence for each live payment method. A method may be HG_TOSS_CAPABILITY_<METHOD>=VERIFIED only with a complete record here; `npm run release:payment-gate` refuses the launch otherwise. Never put a key, token, card number or customer identity in this file.",
+  "_comment": "Non-secret evidence for each live payment method. A method may be HG_TOSS_CAPABILITY_<METHOD>=VERIFIED only with a complete record here; `npm run release:payment-gate` refuses the launch otherwise. BILLING_KEY records need registration + charge + entitlement; the CHECKOUT (one-time window) record needs a confirmed charge + entitlement, and its `mid` must equal HG_TOSS_FOREIGN_CHECKOUT_MID (not yet supplied by the owner, hence null). Never put a key, token, card number or customer identity in this file.",
   "methods": {
-    "DOMESTIC_CARD": { "mid": "bill_talko18s0", "currency": "KRW", "registration_verified_on": null, "charge_verified_on": null, "charge_order_ref": null, "entitlement_verified_on": null, "refund_verified_on": null },
-    "FOREIGN_CARD": { "mid": "bill_talkoab1", "currency": "USD", "registration_verified_on": null, "charge_verified_on": null, "charge_order_ref": null, "entitlement_verified_on": null, "refund_verified_on": null },
-    "TOSS_PAY": { "mid": "bill_talkspm0", "currency": "KRW", "registration_verified_on": null, "charge_verified_on": null, "charge_order_ref": null, "entitlement_verified_on": null, "refund_verified_on": null },
-    "NAVER_PAY": { "mid": "bill_talkspm0", "currency": "KRW", "registration_verified_on": null, "charge_verified_on": null, "charge_order_ref": null, "entitlement_verified_on": null, "refund_verified_on": null }
+    "DOMESTIC_CARD": { "rail": "BILLING_KEY", "mid": "bill_talko18s0", "currency": "KRW", "registration_verified_on": null, "charge_verified_on": null, "charge_order_ref": null, "entitlement_verified_on": null, "refund_verified_on": null },
+    "FOREIGN_CARD": { "rail": "CHECKOUT", "mid": null, "currency": "USD", "charge_verified_on": null, "charge_order_ref": null, "entitlement_verified_on": null, "refund_verified_on": null },
+    "TOSS_PAY": { "rail": "BILLING_KEY", "mid": "bill_talkspm0", "currency": "KRW", "registration_verified_on": null, "charge_verified_on": null, "charge_order_ref": null, "entitlement_verified_on": null, "refund_verified_on": null },
+    "NAVER_PAY": { "rail": "BILLING_KEY", "mid": "bill_talkspm0", "currency": "KRW", "registration_verified_on": null, "charge_verified_on": null, "charge_order_ref": null, "entitlement_verified_on": null, "refund_verified_on": null }
   }
 }

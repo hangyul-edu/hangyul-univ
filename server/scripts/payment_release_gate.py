@@ -1,26 +1,29 @@
-"""PUBLIC LAUNCH gate for payments. Exits non-zero unless real billing-key charging is correctly switched on.
+"""PUBLIC LAUNCH gate for payments. Exits non-zero unless real charging (billing-key rail and, for international cards,
+the one-time window rail) is correctly switched on.
 
     HG_ENV=production .venv/bin/python scripts/payment_release_gate.py [--bundles ../apps/student-web/dist …]
 
 Fails when:
   * the provider is not Toss, or HG_TOSS_ENV is not `live`;
-  * any configured billing merchant carries a `test_` key, a non-live key, or a MID that is not the contracted one;
-  * an expected live MID is missing;
+  * any configured merchant carries a `test_` key or a non-live key; a 자동결제 merchant has a MID that is not the
+    contracted one; the international one-time merchant reuses a 자동결제 MID;
+  * an expected live 자동결제 MID is missing;
   * HG_LIVE_PAYMENT_ENABLED is off;
   * no payment method is VERIFIED (capability validation missing), or one that is VERIFIED is still unavailable;
   * the billing-key envelope key is missing;
   * a Toss secret-shaped string, or any configured secret/security key, appears in a browser bundle;
-  * the server still contains an ordinary-payment or raw-card call;
+  * the server contains a raw-card call, or a `/v1/payments/confirm` call anywhere but the one-time rail's client;
   * the environment is not `production`, or a payment callback / public origin is not a public https origin
     (localhost, a private address and a developer tunnel are refused);
   * the web apps' `/api` rewrite points at a tunnel or a laptop (that is where the charge would be made);
   * the USD/KRW catalogue, the generated JSON and the KRW migration disagree, or a price is not a positive integer;
   * a merchant settles a currency the plans are not sold in (nothing could ever be bought with it);
   * a VERIFIED method has no complete evidence record in docs/payments/live-capabilities.json, or a record names
-    another MID or currency;
-  * a safety property of the rail is missing from the source or from the test suite (billing-key sealing, durable
+    another MID (for the international card: the configured HG_TOSS_FOREIGN_CHECKOUT_MID) or currency;
+  * a safety property of either rail is missing from the source or from the test suite (billing-key sealing, durable
     CHARGING before the call, idempotency keys, purchase serialisation, unknown-outcome lookup, entitlement only
-    after DONE, refund, webhook). `--tests` also runs those tests.
+    after DONE, international cards only in the window, return-URL amount check, refund, webhook). `--tests` also
+    runs those tests.
 
 It prints MIDs and reasons only — never a key.
 """
@@ -37,7 +40,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 SECRET_SHAPE = re.compile(r"\b(?:live|test)_g?sk_[A-Za-z0-9]{8,}")
-FORBIDDEN_CALLS = ('"/v1/payments/confirm"', "/v1/payments/key-in", "/v1/billing/authorizations/card", "requestPayment(")
+FORBIDDEN_CALLS = ("/v1/payments/key-in", "/v1/billing/authorizations/card", "requestPayment(")
+#: The one place a one-time payment may be confirmed: the merchant client, behind the CHECKOUT-rail guard.
+CONFIRM_CALL, CONFIRM_HOME = '"/v1/payments/confirm"', "services/billing.py"
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -58,6 +63,15 @@ RAIL_SOURCE = (
     ("the demo provider never answers a public host", "app/api/v1/student.py", r"demo_allowed\(request\.headers\)"),
     ("the webhook route exists and only prompts a lookup", "app/api/v1/billing.py", r'webhooks/toss"[\s\S]+?lookup_order'),
     ("Operations can refund", "app/api/v1/billing.py", r'ops_router\.post\("/orders/\{order_id\}/refund"\)'),
+    # the international-card one-time window rail
+    ("a confirm is sent only by the one-time merchant", "app/services/billing.py",
+     r"def confirm\([\s\S]{0,1200}?if self\.merchant\.rail != RAIL_CHECKOUT"),
+    ("the one-time window opens for international cards only", "app/services/billing.py", r'"useInternationalCardOnly": True'),
+    ("the return URL's amount is compared with the order before confirming", "app/api/v1/billing.py",
+     r"amount_matches\(body\.amount, order\.amount_minor, order\.currency\)"),
+    ("CHARGING is committed before the confirm call", "app/api/v1/billing.py",
+     r'pay\.status, pay\.provider_ref = "CHARGING"[\s\S]{0,1600}?db\.commit\(\)[\s\S]{0,700}?\.confirm\(\*\*args\)'),
+    ("every confirm carries its attempt's idempotency key", "app/api/v1/billing.py", r'return f"hg-confirm-\{pay\.provider_order_id\}"'),
 )
 RAIL_TESTS = {
     "tests/test_v33_billing.py": (
@@ -70,6 +84,15 @@ RAIL_TESTS = {
         "test_two_tabs_pressing_pay_together_charge_once", "test_two_open_orders_from_before_this_rule_are_still_one_charge",
         "test_a_purchase_keeps_the_currency_and_catalogue_it_was_sold_under",
         "test_a_public_visitor_of_a_development_server_cannot_get_a_plan_for_free"),
+    "tests/test_v36_foreign_checkout.py": (
+        "test_the_window_opens_for_international_cards_only_at_the_dollar_price",
+        "test_a_confirmed_payment_activates_once_and_reads_as_one_time",
+        "test_a_return_url_with_another_amount_confirms_nothing",
+        "test_reload_double_click_and_replay_confirm_once",
+        "test_a_confirm_timeout_is_reconciled_never_called_a_failure",
+        "test_a_webhook_replay_only_prompts_a_lookup",
+        "test_a_fail_return_shows_a_category_and_keeps_the_raw_code_internal",
+        "test_the_foreign_rail_is_not_offered_live_until_verified"),
 }
 
 
@@ -109,7 +132,7 @@ def rail_problems(run_tests: bool) -> list[str]:
     return out
 
 
-def evidence_problems(verified: list[str], billing) -> list[str]:
+def evidence_problems(verified: list[str], billing, s=None) -> list[str]:
     path = ROOT / "docs/payments/live-capabilities.json"
     if not path.is_file():
         return ["docs/payments/live-capabilities.json (live capability records) is missing."]
@@ -117,9 +140,18 @@ def evidence_problems(verified: list[str], billing) -> list[str]:
     out = []
     for k in billing.METHOD_KINDS:
         rec = records.get(k) or {}
-        if rec.get("mid") != billing.EXPECTED_LIVE_MIDS[billing._KIND_MERCHANT[k][0]]:  # noqa: SLF001
+        key = billing._KIND_MERCHANT[k][0]  # noqa: SLF001
+        rail = billing.rail_of(k)
+        if rec.get("rail", billing.RAIL_BILLING_KEY) != rail:
+            out.append(f"{k}: the capability record is for another payment rail (expected {rail}).")
+        expected_mid = billing.EXPECTED_LIVE_MIDS.get(key)
+        if expected_mid is not None and rec.get("mid") != expected_mid:
             out.append(f"{k}: the capability record is not for the contracted MID.")
-        missing = [f for f in ("registration_verified_on", "charge_verified_on", "charge_order_ref", "entitlement_verified_on") if not rec.get(f)]
+        if expected_mid is None and k in verified and (not rec.get("mid") or rec.get("mid") != billing.merchant(key, s).mid):
+            out.append(f"{k}: the capability record is not for the configured MID ({billing.merchant(key, s).env_name}_MID).")
+        # The one-time window has no registration step: its evidence is the confirmed payment.
+        fields = ("registration_verified_on",) if rail == billing.RAIL_BILLING_KEY else ()
+        missing = [f for f in (*fields, "charge_verified_on", "charge_order_ref", "entitlement_verified_on") if not rec.get(f)]
         if k in verified and missing:
             out.append(f"{k} is VERIFIED without recorded live evidence ({', '.join(missing)}).")
     return out
@@ -168,7 +200,7 @@ def main() -> int:
     verified = [k for k in billing.METHOD_KINDS if billing.capability(k, s) == "VERIFIED"]
     if not verified:
         problems.append("no payment method has HG_TOSS_CAPABILITY_* = VERIFIED: provider capability validation is missing.")
-    problems += evidence_problems(verified, billing)
+    problems += evidence_problems(verified, billing, s)
     if s.payment_provider == "toss":
         for k in verified:
             try:
@@ -198,7 +230,10 @@ def main() -> int:
     source = "\n".join(p.read_text() for p in app_dir.rglob("*.py"))
     for needle in FORBIDDEN_CALLS:
         if needle in source:
-            problems.append(f"the server contains a non-billing payment call: {needle}")
+            problems.append(f"the server contains a forbidden payment call: {needle}")
+    for f in app_dir.rglob("*.py"):
+        if CONFIRM_CALL in f.read_text() and f.relative_to(app_dir).as_posix() != CONFIRM_HOME:
+            problems.append(f"a one-time payment confirm outside the one-time rail's client: app/{f.relative_to(app_dir).as_posix()}")
 
     for k in billing.METHOD_KINDS:
         try:

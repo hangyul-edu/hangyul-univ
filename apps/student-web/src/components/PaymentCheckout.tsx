@@ -7,6 +7,11 @@
  * international method the dollar price. Both are fixed prices the server holds; choosing a method changes the figure
  * in view, on the button and in the consent sentence together, before anything can be charged.
  *
+ * **An international card is paid once, never saved.** Toss's automatic-payment product takes Korean cards only, so the
+ * card abroad pays the dollar price in the provider's one-time window ("Pay with an international card"): the press is
+ * the consent, the window authenticates the card, and the server confirms that one payment after the return
+ * (`pages/CheckoutReturn.tsx`). There is no "add card" step for it and nothing is kept for next time.
+ *
  * The student never types a card here. Adding a method leaves for the payment provider's own secure page
  * and comes back; the method is then saved, and the student confirms the one-time amount on the return
  * screen (`pages/PaymentReturn.tsx`), which renders this same component for the same order.
@@ -24,13 +29,13 @@
  */
 import { useApi } from '@hangyul/auth';
 import { Check, CreditCard, Globe, Lock, Plus, Wallet } from '@hangyul/icons';
-import { isPlanCurrency, type PaymentMethodKind, type PaymentResult, type PlanCurrency, type StudentPaymentMethod } from '@hangyul/types';
+import { isPlanCurrency, type CheckoutStart, type PaymentMethodKind, type PaymentResult, type PlanCurrency, type StudentPaymentMethod } from '@hangyul/types';
 import { Button, Callout, designPreviewVariant } from '@hangyul/ui';
 import { formatMoney } from '@hangyul/utils';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 
-import { failureCode, failureKey, KIND_LABEL, openPaymentMethodRegistration } from '../lib/billing';
+import { failureCode, failureKey, KIND_LABEL, openOneTimeCheckout, openPaymentMethodRegistration, railOf } from '../lib/billing';
 import { useT } from '../lib/i18n';
 import '../styles/payments.css';
 
@@ -105,6 +110,8 @@ export function PaymentCheckout({ serviceName, amountMinor, currency, prices, on
   const showAdd = canAdd && (adding || saved.length === 0);
   const pickedKind = showAdd ? (newKind && kinds.includes(newKind) ? newKind : saved.length === 0 && kinds.length === 1 ? kinds[0]! : null) : null;
   const chosen = pickedKind || (adding && saved.length === 0) ? null : saved.find((m) => m.id === methodId) ?? saved.find((m) => m.is_default) ?? saved[0] ?? null;
+  // An international card is never saved: it pays once, in the provider's one-time window, at the dollar price.
+  const oneTime = !!pickedKind && railOf(pickedKind, options.data?.methods.find((m) => m.kind === pickedKind)?.rail) === 'CHECKOUT';
 
   const railCurrency = pickedKind ? currencyOf(pickedKind) : chosen ? chosen.currency ?? currencyOf(chosen.kind) : null;
   const cur = open ? (isPlanCurrency(railCurrency) ? railCurrency : currency) : (order?.currency ?? currency);
@@ -198,6 +205,30 @@ export function PaymentCheckout({ serviceName, amountMinor, currency, prices, on
     }
   };
 
+  /** International card: confirm the one-time amount here, then leave for the provider's window. Nothing is charged until
+   *  the server confirms the payment after the return — once. */
+  const payInWindow = async () => {
+    const kind = pickedKind;
+    if (busy || !kind) return;
+    if (preview) { setError(t('billing.previewOff')); return; }
+    setBusy('add');
+    setError(null);
+    let current = order;
+    try {
+      const o = await ensureOrder({ payment_method_kind: kind, currency: cur });
+      current = o;
+      if (!asShown(o)) { setOrder(null); setError(t(failureKey('AMOUNT_MISMATCH'))); setBusy(null); return; }
+      const r = await api.me.startCheckout(o.order_id, { amount_minor: o.amount_minor, currency: o.currency, one_time_confirmed: true, locale });
+      if (!('attempt_id' in r)) { setBusy(null); if (r.status === 'PAID') onPaid(r); return; } // another tab already paid it
+      qc.removeQueries({ queryKey: ['payment-options'] });
+      await openOneTimeCheckout(r as CheckoutStart); // the browser leaves for the provider's secure page
+    } catch (e) {
+      if (failureCode(e) === 'PAYMENT_IN_PROGRESS' && current) { await waitForOutcome(current.order_id); return; }
+      fail(e);
+      setBusy(null);
+    }
+  };
+
   return (
     <section className="pay" aria-labelledby={`${uid}-h`}>
       {embedded
@@ -253,7 +284,7 @@ export function PaymentCheckout({ serviceName, amountMinor, currency, prices, on
                 </button>
               ))}
             </div>
-            <p className="hg-subtle hg-xs pay__secure"><Lock aria-hidden />{t('billing.secure')}</p>
+            <p className="hg-subtle hg-xs pay__secure"><Lock aria-hidden />{t(oneTime ? 'billing.checkout.methodNote' : 'billing.secure')}</p>
           </div>
         )}
         {!options.isLoading && !canAdd && saved.length === 0 && (
@@ -266,7 +297,19 @@ export function PaymentCheckout({ serviceName, amountMinor, currency, prices, on
 
       {/* Two different presses, never one button that means both: adding a method charges nothing and says so; paying
           states what, how much, that it is charged once, and the terms, where the decision is made. */}
-      {showAdd && !chosen ? (
+      {showAdd && !chosen && oneTime ? (
+        // The one-time window: the same consent as paying a saved method — this press is the decision to pay once.
+        <>
+          <p className="pay__consent hg-small">
+            {t('billing.consent', { service: serviceName, amount: money })}{' '}
+            <a href={`${MARKETING_URL}/terms?lang=${locale}#refunds`} target="_blank" rel="noreferrer" className="hg-link">{t('billing.refundTerms')}</a>
+          </p>
+          <Button variant="primary" size="lg" className="pay__cta" loading={busy === 'add' || busy === 'confirming'} disabled={busy !== null}
+            onClick={payInWindow} data-rail="CHECKOUT">
+            {t('billing.checkout.payCta', { amount: money })}
+          </Button>
+        </>
+      ) : showAdd && !chosen ? (
         <Button variant="primary" size="lg" className="pay__cta" loading={busy === 'add'} disabled={!pickedKind || busy !== null} onClick={add}>
           {t('billing.manage.add')}
         </Button>

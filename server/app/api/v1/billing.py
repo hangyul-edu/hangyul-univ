@@ -1,21 +1,29 @@
-"""Payments on the billing-key rail — the only rail (owner decision, final product pass).
+"""Payments — two rails, both one-time (owner decisions: final product pass; international cards 2026-12).
 
-    choose plan → order (server-priced) → payment method (saved, or registered in Toss's hosted window)
-    → the student confirms the one-time amount → ONE server-side billing charge → PAID → entitlement
+    BILLING_KEY  (Korean card, Toss Pay, Naver Pay — KRW)
+        choose plan → order (server-priced) → payment method (saved, or registered in Toss's hosted window)
+        → the student confirms the one-time amount → ONE server-side billing charge → PAID → entitlement
+
+    CHECKOUT     (international card — USD; Toss's 자동결제 takes domestic cards only)
+        choose plan → order (server-priced, USD) → the student confirms the one-time amount → Toss's hosted
+        one-time window, international cards only → return URL → ONE server-side confirm → PAID → entitlement
 
 What every endpoint here holds to:
 
 * **One-time.** There is no schedule, no renewal date and no subscription state anywhere in this file. A
   saved payment method is charged only when its owner presses pay on a specific order.
-* **A billing key is not a payment.** Registering a method never moves an order past BILLING_KEY_READY.
-  Only a charge Toss reports as DONE, for exactly the stored amount and currency, makes an order PAID.
-* **The browser is never the authority.** It never sends an amount that is *used*; the amount it echoes is
-  compared with the order and discarded. It never receives a billing key, a secret key or a security key.
-  The return from Toss's window is a prompt to issue a key server-side, not evidence of anything.
-* **Exactly once.** A row lock on the order, a durable CHARGING state written before the network call, one
-  provider order id and one idempotency key per attempt, and a provider lookup before any new attempt.
-* **No other rail.** A method whose merchant cannot do billing is refused by name. Nothing here calls
-  `/v1/payments/confirm`, opens a 결제창 payment, or accepts card data.
+* **A billing key is not a payment, and a return URL is not one either.** Registering a method never moves an
+  order past BILLING_KEY_READY; arriving at the window's success URL never moves one past CHARGING. Only a
+  charge or confirm Toss reports as DONE, for exactly the stored amount and currency, makes an order PAID.
+* **The browser is never the authority.** It never sends an amount that is *used*; the amount it echoes (or the
+  one on Toss's return URL) is compared with the order and discarded. It never receives a billing key, a
+  secret key or a security key.
+* **Exactly once.** A row lock on the order, a per-student purchase lock, a durable CHARGING state written
+  before the network call, one provider order id and one idempotency key per attempt, and a provider lookup
+  before any new attempt — on both rails.
+* **No card data, no rerouting.** Nothing here accepts a card number. A method whose merchant cannot do its
+  rail is refused by name; an international card is never charged on a billing key and a Korean card is
+  never sent to the one-time window.
 """
 
 from __future__ import annotations
@@ -106,7 +114,10 @@ def customer_key(db: Session, user_id) -> str:
 
 
 def _chargeable(m: StudentPaymentMethod) -> bool:
-    return m.status == "ACTIVE" and bool(m.reusable) and bool(m.billing_key_ciphertext)
+    # An international card is never a saved billing method (Toss's 자동결제 takes domestic cards only): any such row
+    # left from before the one-time rail is history and can never be charged.
+    return (m.status == "ACTIVE" and bool(m.reusable) and bool(m.billing_key_ciphertext)
+            and m.kind in billing_svc.BILLING_KINDS)
 
 
 def method_payload(m: StudentPaymentMethod, *, currency: str | None = None) -> dict:
@@ -146,8 +157,13 @@ def _usable_methods(db: Session, user_id, currency: str) -> list[StudentPaymentM
 
 
 def settle_initial_state(db: Session, order: Order) -> None:
-    """Where a freshly created order stands: ready to charge a saved method, or needing one first."""
-    order.payment_state = "BILLING_KEY_READY" if _usable_methods(db, order.user_id, order.currency) else "PAYMENT_METHOD_REQUIRED"
+    """Where an order stands: ready to charge a saved method, payable in the one-time window, or needing a method."""
+    if _usable_methods(db, order.user_id, order.currency):
+        order.payment_state = "BILLING_KEY_READY"
+    elif any(billing_svc.availability(k, currency=order.currency).available for k in billing_svc.CHECKOUT_KINDS):
+        order.payment_state = "CHECKOUT_READY"
+    else:
+        order.payment_state = "PAYMENT_METHOD_REQUIRED"
 
 
 def lock_purchases(db: Session, user_id) -> None:
@@ -234,7 +250,8 @@ def payment_options(request: Request, order_id: uuid.UUID | None = None, currenc
     methods = []
     for kind in billing_svc.METHOD_KINDS:
         av = billing_svc.availability(kind, currency=currency)
-        methods.append({"kind": kind, "available": av.available, "reason": av.reason, "currency": av.currency})
+        methods.append({"kind": kind, "available": av.available, "reason": av.reason, "currency": av.currency,
+                        "rail": billing_svc.rail_of(kind)})
     return {
         # A public visitor of a server on the demo provider is told payment is not available — because it is not.
         "provider": s.payment_provider if s.payment_provider != "demo" or demo_allowed(request.headers) else "none",
@@ -243,7 +260,8 @@ def payment_options(request: Request, order_id: uuid.UUID | None = None, currenc
         # The commercial model, stated by the server so no client can drift from it.
         "one_time": True,
         "recurring": False,
-        "rail": "BILLING_KEY",
+        #: BILLING_KEY: a saved method charged once. CHECKOUT: Toss's hosted one-time window (international cards).
+        "rails": [billing_svc.RAIL_BILLING_KEY, billing_svc.RAIL_CHECKOUT],
         "methods": methods,
         "saved": [method_payload(m, currency=currency) for m in _saved_methods(db, p.id)],
         "order": order_out,
@@ -275,6 +293,9 @@ def start_registration(body: RegistrationIn, p: Principal = Depends(require_stud
     customer key and the two return URLs — and nothing else. No card field exists on Hangyul's side.
     """
     s = get_settings()
+    if body.kind in billing_svc.CHECKOUT_KINDS:
+        # An international card is paid in Toss's one-time window and is never saved: Toss's 자동결제 does not take it.
+        raise _refuse(409, "CHECKOUT_ONLY", "International cards are paid in the secure one-time payment window.")
     order = None
     if body.order_id is not None:
         order = _locked_order(db, body.order_id, p.id)
@@ -556,7 +577,7 @@ def _finish_paid(db: Session, order: Order, pay: Payment, charge: billing_svc.Ch
     order.payment_state = "PAID"
     if not already:
         audit(db, action="order.paid", entity_type="order", entity_id=order.id, actor=None, subject_user_id=user.id,
-              detail={"provider": "toss", "rail": "BILLING_KEY", "mid": pay.provider_mid, "attempt": pay.attempt,
+              detail={"provider": "toss", "rail": pay.rail or billing_svc.RAIL_BILLING_KEY, "mid": pay.provider_mid, "attempt": pay.attempt,
                       "provider_order_id": pay.provider_order_id, "amount_minor": order.amount_minor, "currency": order.currency})
 
 
@@ -606,6 +627,16 @@ def _resolve_open_attempts(db: Session, order: Order) -> str | None:
             return "PAID"
         if charge.status in ("ABORTED", "EXPIRED"):
             pay.status, pay.failure_code, pay.raw = "FAILED", charge.failure_code or charge.status, charge.raw
+        elif pay.rail == billing_svc.RAIL_CHECKOUT and charge.status in ("IN_PROGRESS", "READY"):
+            # The window authenticated the card and Toss has no approval for it: the confirm this server sent may never
+            # have arrived. Asking again with the *same* idempotency key cannot approve twice; it either approves the
+            # one payment or says why not.
+            if (utcnow() - pay.created_at).total_seconds() >= billing_svc.CHECKOUT_VALIDITY_SECONDS:
+                pay.status, pay.failure_code = "FAILED", "EXPIRED"  # past Toss's validity: it can no longer be approved
+                continue
+            outcome = _reconfirm(db, order, pay)
+            if outcome is not None:
+                return outcome
         elif (utcnow() - pay.created_at).total_seconds() < IN_FLIGHT_SECONDS:
             return "IN_PROGRESS"
         else:
@@ -613,6 +644,48 @@ def _resolve_open_attempts(db: Session, order: Order) -> str | None:
     if open_ and order.status == OrderStatus.PENDING and order.payment_state == "CHARGING":
         order.payment_state = "FAILED"
     return None
+
+
+def _confirm_key(pay: Payment) -> str:
+    """One Idempotency-Key per window attempt: every confirm of that attempt — first, retried, reconciling — is one."""
+    return f"hg-confirm-{pay.provider_order_id}"
+
+
+def _settle_attempt(db: Session, order: Order, pay: Payment, charge: billing_svc.Charge) -> str:
+    """Apply what Toss reports for one attempt. ``PAID`` · ``REVIEW`` · ``FAILED`` · ``IN_PROGRESS``."""
+    if charge.paid or charge.status in ("CANCELED", "PARTIAL_CANCELED"):
+        if not _matches(order, pay, charge):
+            _mismatch(db, order, pay, charge)
+            return "REVIEW"
+        _finish_paid(db, order, pay, charge)
+        if charge.status != "DONE":
+            _sync_refund(db, order, pay, charge, reason="Cancelled at the provider")
+        return "PAID"
+    if charge.status in ("ABORTED", "EXPIRED"):
+        pay.status, pay.failure_code, pay.raw = "FAILED", (charge.failure_code or charge.status)[:64], charge.raw
+        return "FAILED"
+    return "IN_PROGRESS"
+
+
+def _reconfirm(db: Session, order: Order, pay: Payment) -> str | None:
+    """Re-send a window attempt's confirm (same key, same amount). ``PAID`` / ``IN_PROGRESS``, or ``None`` if it failed."""
+    if not pay.provider_ref:
+        return "IN_PROGRESS"
+    try:
+        charge = billing_svc.client_for_mid(pay.provider_mid).confirm(
+            payment_key=pay.provider_ref, provider_order_id=pay.provider_order_id, amount_minor=pay.amount_minor,
+            currency=pay.currency, idempotency_key=_confirm_key(pay))
+    except NotConfigured:
+        return "IN_PROGRESS"
+    except ProviderError as exc:
+        if billing_svc.indeterminate(exc):
+            return "IN_PROGRESS"
+        pay.status, pay.failure_code = "FAILED", exc.code[:64]
+        audit(db, action="order.charge_failed", entity_type="order", entity_id=order.id, actor=None, subject_user_id=order.user_id,
+              detail={"attempt": pay.attempt, "rail": pay.rail, "code": exc.code, "stage": "reconcile"})
+        return None
+    outcome = _settle_attempt(db, order, pay, charge)
+    return None if outcome in ("FAILED", "REVIEW") else outcome
 
 
 class PayIn(BaseModel):
@@ -696,7 +769,7 @@ def pay_order(order_id: uuid.UUID, body: PayIn, p: Principal = Depends(require_s
     prod = db.get(ServiceProduct, order.product_id)
     pay = Payment(order_id=order.id, provider="toss", status="CHARGING", amount_minor=order.amount_minor, currency=order.currency,
                   provider_mid=method.provider_mid, provider_order_id=f"{order.id.hex}-{attempt:02d}", attempt=attempt,
-                  payment_method_id=method.id)
+                  payment_method_id=method.id, rail=billing_svc.RAIL_BILLING_KEY, method_kind=method.kind)
     db.add(pay)
     db.flush()
     order.payment_state, order.payment_method_id = "CHARGING", method.id
@@ -774,6 +847,310 @@ def pay_order(order_id: uuid.UUID, body: PayIn, p: Principal = Depends(require_s
     _finish_paid(db, order, pay, charge)
     db.commit()
     return {**_order_out(db, order), "already_paid": False, "payment_method": method_payload(method)}
+
+
+# ============================================================================================ the one-time window
+
+class CheckoutStartIn(BaseModel):
+    """The student pressed "Pay with an international card". Never an amount that is *used*: the echo is checked."""
+    model_config = {"extra": "forbid"}
+    kind: Literal["FOREIGN_CARD"] = "FOREIGN_CARD"
+    amount_minor: int = Field(ge=0)
+    currency: str = Field(min_length=3, max_length=3)
+    #: The student saw "one-time payment" with the service, amount, method and refund terms, and pressed pay.
+    one_time_confirmed: bool = False
+    #: The page language, for the window's own (`KO` / `EN` / `JA` / `ZH`; anything else reads English).
+    locale: str | None = Field(default=None, max_length=16)
+    return_to: Literal["web", "app"] = "web"
+
+
+def _paid_out(db: Session, order: Order) -> dict:
+    return {**_order_out(db, order), "already_paid": True}
+
+
+@router.post("/orders/{order_id}/checkout", status_code=201, dependencies=[Depends(_rate_limited)])
+def start_checkout(order_id: uuid.UUID, body: CheckoutStartIn, p: Principal = Depends(require_student),
+                   db: Session = Depends(get_db)):
+    """Open one attempt at paying this order in Toss's hosted one-time window (international cards only).
+
+    **Nothing is charged here**, and nothing is charged by the window either: Toss only authenticates the card. The
+    payment exists once this server confirms it (``POST /me/checkout/{attempt}/confirm``). Returns the public
+    values the browser needs to open the window — SDK URL, this merchant's **client** key, the attempt's provider
+    order id, the server's amount — and nothing else.
+    """
+    if get_settings().payment_provider != "toss":
+        raise _refuse(409, "PAYMENT_UNAVAILABLE", "Payment is not available on this server.")
+    lock_purchases(db, p.id)
+    order = _locked_order(db, order_id, p.id)
+    if order.status == OrderStatus.PAID:
+        db.commit()
+        return JSONResponse(status_code=200, content=_paid_out(db, order))
+    if order.status != OrderStatus.PENDING:
+        raise _refuse(409, "ORDER_NOT_PAYABLE", "This order can no longer be paid.")
+    if _under_review(db, order):
+        raise _refuse(409, "PAYMENT_UNDER_REVIEW", "The Hangyul Univ team is checking an earlier payment.")
+    if not body.one_time_confirmed:
+        raise _refuse(422, "CONSENT_REQUIRED", "Confirm the one-time payment to continue.")
+    if body.amount_minor != order.amount_minor or body.currency.upper() != order.currency:
+        audit(db, action="order.amount_mismatch", entity_type="order", entity_id=order.id, actor=p, subject_user_id=p.id,
+              detail={"expected_minor": order.amount_minor, "expected_currency": order.currency,
+                      "shown_minor": body.amount_minor, "shown_currency": body.currency.upper(), "rail": billing_svc.RAIL_CHECKOUT})
+        db.commit()
+        raise _refuse(409, "AMOUNT_MISMATCH", "The amount shown is out of date. Reload and try again.")
+    av = billing_svc.availability(body.kind, currency=order.currency)
+    if not av.available:
+        db.commit()
+        code = "CURRENCY_MISMATCH" if av.reason == "CURRENCY_MISMATCH" else "METHOD_UNAVAILABLE"
+        raise _refuse(409 if code == "CURRENCY_MISMATCH" else 503, code, "This payment method is not available.", reason=av.reason)
+
+    settled = _resolve_open_attempts(db, order)
+    if settled == "PAID":
+        db.commit()
+        return JSONResponse(status_code=200, content=_paid_out(db, order))
+    if settled == "IN_PROGRESS":
+        db.commit()
+        raise _refuse(409, "PAYMENT_IN_PROGRESS", "A payment for this order is already being processed.")
+    if order.kind != "ADD_ON":
+        settle_other_plan_orders(db, p.id, exclude=order.id)
+        if entitlements_svc.active_engagement(db, p.id) is not None:
+            cancel_unpaid(db, order, actor=p, reason="plan_already_active")
+            db.commit()
+            raise _refuse(409, "PLAN_ALREADY_ACTIVE", "This plan is already active on your account.")
+
+    attempt = (db.scalar(select(func.count()).select_from(Payment).where(Payment.order_id == order.id, Payment.provider == "toss")) or 0) + 1
+    if attempt > MAX_ATTEMPTS_PER_ORDER:
+        db.commit()
+        raise _refuse(429, "TOO_MANY_PAYMENT_ATTEMPTS", "Too many attempts for this order. Please contact the Hangyul Univ team.")
+    m = billing_svc.merchant_for_kind(body.kind)
+    ck = customer_key(db, p.id)
+    pay = Payment(order_id=order.id, provider="toss", status="CHECKOUT", amount_minor=order.amount_minor, currency=order.currency,
+                  provider_mid=m.mid, provider_order_id=f"{order.id.hex}-{attempt:02d}", attempt=attempt,
+                  rail=billing_svc.RAIL_CHECKOUT, method_kind=body.kind)
+    db.add(pay)
+    db.flush()
+    order.payment_state, order.payment_method_id = "CHECKOUT_PENDING", None
+    audit(db, action="order.checkout_started", entity_type="order", entity_id=order.id, actor=p, subject_user_id=p.id,
+          detail={"attempt": attempt, "kind": body.kind, "mid": m.mid, "rail": billing_svc.RAIL_CHECKOUT, "one_time_confirmed": True})
+    prod = db.get(ServiceProduct, order.product_id)
+    s = get_settings()
+    base = f"{s.toss_return_origin.rstrip('/')}/services/payment/return?order={order.id}&attempt={pay.id}"
+    if body.return_to == "app":
+        base += "&return_to=app"
+    out = {
+        "attempt_id": str(pay.id),
+        "order_id": str(order.id),
+        "rail": billing_svc.RAIL_CHECKOUT,
+        "kind": body.kind,
+        "sdk": billing_svc.SDK_URL,
+        "client_key": m.client_key,
+        "customer_key": ck,
+        #: Everything `requestPayment` needs, ready to pass through. The amount is the order's, in Toss's unit.
+        "request": {
+            **billing_svc.checkout_request(body.kind, locale=body.locale or p.user.locale),
+            "amount": {"currency": order.currency, "value": billing_svc.to_provider_amount(order.amount_minor, order.currency)},
+            "orderId": pay.provider_order_id,
+            "orderName": ((prod.name_en if prod else None) or "Hangyul Univ service")[:100],
+            "successUrl": base + "&result=success",
+            "failUrl": base + "&result=fail",
+            **({"customerEmail": p.user.email[:100]} if p.user.email else {}),
+            **({"customerName": p.user.full_name[:100]} if p.user.full_name else {}),
+        },
+        "amount_minor": order.amount_minor,
+        "currency": order.currency,
+        "mode": av.mode,
+    }
+    db.commit()
+    return out
+
+
+class CheckoutConfirmIn(BaseModel):
+    """Exactly what Toss put on the success URL. A prompt to confirm server-side — not evidence of anything."""
+    model_config = {"extra": "forbid"}
+    payment_key: str = Field(min_length=1, max_length=200)
+    order_id: str = Field(min_length=6, max_length=64)
+    amount: str = Field(min_length=1, max_length=24)
+
+
+def _attempt(db: Session, attempt_id: uuid.UUID, user_id) -> tuple[Payment, Order]:
+    pay = db.scalar(select(Payment).where(Payment.id == attempt_id).with_for_update())
+    if pay is None or pay.rail != billing_svc.RAIL_CHECKOUT:
+        raise HTTPException(404, "Payment not found.")
+    return pay, _locked_order(db, pay.order_id, user_id)
+
+
+def _close_attempt(pay: Payment, status_: str, code: str) -> None:
+    pay.status, pay.failure_code = status_, code[:64]
+
+
+@router.post("/checkout/{attempt_id}/confirm", dependencies=[Depends(_rate_limited)])
+def confirm_checkout(attempt_id: uuid.UUID, body: CheckoutConfirmIn, p: Principal = Depends(require_student),
+                     db: Session = Depends(get_db)):
+    """The student came back from the window with a success: confirm that payment with Toss **once**.
+
+    Order of business: ownership → the attempt is this order's and still open → nothing else on this order (or another
+    plan order) is paid or in flight → the return URL's amount equals the order's → write CHARGING durably → ask Toss to
+    confirm the order's amount with this attempt's idempotency key → believe only a DONE for exactly the stored amount
+    and currency. A reload, a second tab or a replayed URL lands on the same attempt and converges on one payment.
+    """
+    if get_settings().payment_provider != "toss":
+        raise _refuse(409, "PAYMENT_UNAVAILABLE", "Payment is not available on this server.")
+    lock_purchases(db, p.id)
+    pay, order = _attempt(db, attempt_id, p.id)
+    if body.order_id != pay.provider_order_id:
+        audit(db, action="order.checkout_mismatch", entity_type="order", entity_id=order.id, actor=p, subject_user_id=p.id,
+              detail={"attempt": pay.attempt, "reason": "order_id"})
+        db.commit()
+        raise _refuse(409, "PAYMENT_FAILED", "This payment does not belong to this order.")
+    if pay.status == "PAID" or order.status == OrderStatus.PAID:
+        if pay.status == "CHECKOUT":
+            # Another attempt already paid this order. This one is never confirmed, so Toss lets it lapse uncharged.
+            _close_attempt(pay, "CANCELLED", "SUPERSEDED")
+        db.commit()
+        return _paid_out(db, order)
+    if pay.status == "REVIEW" or _under_review(db, order):
+        raise _refuse(409, "PAYMENT_UNDER_REVIEW", "The Hangyul Univ team is checking an earlier payment.")
+    if pay.status == "CHARGING":
+        # A confirm for this attempt was already sent (double click, second tab, reload, a process that died mid-call).
+        outcome = _resolve_open_attempts(db, order)
+        db.commit()
+        if outcome == "PAID" or order.status == OrderStatus.PAID:
+            return _paid_out(db, order)
+        if pay.status == "CHARGING" or outcome == "IN_PROGRESS":
+            return JSONResponse(status_code=202, content={**_order_out(db, order), "code": "PAYMENT_PENDING_CONFIRMATION"})
+        raise _refuse(402, billing_svc.checkout_failure_category(pay.failure_code), "The payment was not approved.")
+    if pay.status != "CHECKOUT" or order.status != OrderStatus.PENDING:
+        raise _refuse(409, "ORDER_NOT_PAYABLE", "This payment can no longer be completed. Please start again.")
+
+    settled = _resolve_open_attempts(db, order)
+    if settled == "PAID":
+        _close_attempt(pay, "CANCELLED", "SUPERSEDED")
+        db.commit()
+        return _paid_out(db, order)
+    if settled == "IN_PROGRESS":
+        db.commit()
+        raise _refuse(409, "PAYMENT_IN_PROGRESS", "A payment for this order is already being processed.")
+    if order.kind != "ADD_ON":
+        settle_other_plan_orders(db, p.id, exclude=order.id)
+        if entitlements_svc.active_engagement(db, p.id) is not None:
+            _close_attempt(pay, "CANCELLED", "PLAN_ALREADY_ACTIVE")
+            cancel_unpaid(db, order, actor=p, reason="plan_already_active")
+            db.commit()
+            raise _refuse(409, "PLAN_ALREADY_ACTIVE", "This plan is already active on your account.")
+    if (not billing_svc.amount_matches(body.amount, order.amount_minor, order.currency)
+            or pay.amount_minor != order.amount_minor or pay.currency != order.currency):
+        # The URL was edited, or the order changed under the window. Nothing is confirmed: the authentication lapses.
+        _close_attempt(pay, "FAILED", "AMOUNT_MISMATCH")
+        settle_initial_state(db, order)
+        audit(db, action="order.amount_mismatch", entity_type="order", entity_id=order.id, actor=p, subject_user_id=p.id,
+              detail={"expected_minor": order.amount_minor, "expected_currency": order.currency,
+                      "returned_amount": body.amount[:24], "attempt": pay.attempt, "rail": billing_svc.RAIL_CHECKOUT})
+        db.commit()
+        raise _refuse(409, "AMOUNT_MISMATCH", "The amount could not be verified. You have not been charged.")
+    kind = pay.method_kind or billing_svc.FOREIGN_CARD
+    av = billing_svc.availability(kind, currency=order.currency)
+    if not av.available or billing_svc.merchant_for_kind(kind).mid != pay.provider_mid:
+        _close_attempt(pay, "FAILED", av.reason or "MERCHANT_CHANGED")
+        settle_initial_state(db, order)
+        db.commit()
+        raise _refuse(503, "PROVIDER_UNAVAILABLE", "This payment method is not available.", reason=av.reason)
+
+    pay.status, pay.provider_ref = "CHARGING", body.payment_key
+    order.payment_state = "CHARGING"
+    audit(db, action="order.confirm_started", entity_type="order", entity_id=order.id, actor=p, subject_user_id=p.id,
+          detail={"attempt": pay.attempt, "kind": kind, "mid": pay.provider_mid, "rail": billing_svc.RAIL_CHECKOUT})
+    pay_id, order_db_id = pay.id, order.id
+    args = {"payment_key": body.payment_key, "provider_order_id": pay.provider_order_id, "amount_minor": order.amount_minor,
+            "currency": order.currency, "idempotency_key": _confirm_key(pay)}
+    mid = pay.provider_mid
+    # Durable **before** the network call: a process that dies mid-confirm leaves CHARGING, which the next request, the
+    # receipt poll, the webhook or the sweep settles by asking Toss — never by confirming blind or reporting a failure.
+    db.commit()
+
+    failure: ProviderError | None = None
+    charge: billing_svc.Charge | None = None
+    try:
+        charge = billing_svc.client_for_mid(mid).confirm(**args)
+    except NotConfigured:
+        failure = ProviderError("NOT_AVAILABLE_PAYMENT", "This payment method is not available.")
+    except ProviderError as exc:
+        failure = exc
+
+    order = _locked_order(db, order_db_id, p.id)
+    pay = db.scalar(select(Payment).where(Payment.id == pay_id).with_for_update())
+    if order.status == OrderStatus.PAID:  # a concurrent request or the reconciler already finished it
+        db.commit()
+        return _paid_out(db, order)
+    if pay.status != "CHARGING":  # the reconciler settled this attempt while the call was out
+        db.commit()
+        raise _refuse(402, billing_svc.checkout_failure_category(pay.failure_code), "The payment was not approved.")
+
+    if failure is not None:
+        if billing_svc.indeterminate(failure):
+            # Unknown whether money moved (timeout, 5xx, still processing). Nothing is marked failed; a second charge is
+            # blocked until Toss has been asked.
+            audit(db, action="order.charge_unconfirmed", entity_type="order", entity_id=order.id, actor=p, subject_user_id=p.id,
+                  detail={"attempt": pay.attempt, "rail": billing_svc.RAIL_CHECKOUT, "code": failure.code,
+                          "http_status": getattr(failure, "http_status", None)})
+            db.commit()
+            return JSONResponse(status_code=202, content={**_order_out(db, order), "code": "PAYMENT_PENDING_CONFIRMATION"})
+        _close_attempt(pay, "FAILED", failure.code)
+        order.payment_state = "FAILED"  # the order stays PENDING: the student may pay again
+        audit(db, action="order.charge_failed", entity_type="order", entity_id=order.id, actor=p, subject_user_id=p.id,
+              detail={"attempt": pay.attempt, "rail": billing_svc.RAIL_CHECKOUT, "code": failure.code, "mid": mid,
+                      "provider_message": (failure.message or "")[:300], "http_status": getattr(failure, "http_status", None)})
+        if failure.code in billing_svc.CAPABILITY_CODES:
+            monitoring.record("PAYMENT_ERROR", "payments.checkout", f"one-time confirm refused on {mid}: {failure.code}",
+                              detail={"mid": mid, "provider_code": failure.code, "http_status": getattr(failure, "http_status", None)})
+        db.commit()
+        raise _refuse(402, billing_svc.checkout_failure_category(failure.code), "The payment was not approved.")
+
+    outcome = _settle_attempt(db, order, pay, charge)
+    if outcome == "IN_PROGRESS":
+        audit(db, action="order.charge_unconfirmed", entity_type="order", entity_id=order.id, actor=p, subject_user_id=p.id,
+              detail={"attempt": pay.attempt, "rail": billing_svc.RAIL_CHECKOUT, "provider_status": charge.status})
+        db.commit()
+        return JSONResponse(status_code=202, content={**_order_out(db, order), "code": "PAYMENT_PENDING_CONFIRMATION"})
+    if outcome == "FAILED":
+        order.payment_state = "FAILED"
+        audit(db, action="order.charge_failed", entity_type="order", entity_id=order.id, actor=p, subject_user_id=p.id,
+              detail={"attempt": pay.attempt, "rail": billing_svc.RAIL_CHECKOUT, "code": pay.failure_code})
+        db.commit()
+        raise _refuse(402, billing_svc.checkout_failure_category(pay.failure_code), "The payment was not approved.")
+    if outcome == "REVIEW":
+        db.commit()
+        raise _refuse(409, "PAYMENT_UNDER_REVIEW", "The payment could not be verified. The Hangyul Univ team has been notified.")
+    db.commit()
+    return {**_order_out(db, order), "already_paid": False}
+
+
+class CheckoutFailIn(BaseModel):
+    """What Toss put on the fail URL. Kept for the team's log; the student is shown a category, never this."""
+    model_config = {"extra": "forbid"}
+    code: str | None = Field(default=None, max_length=64)
+    message: str | None = Field(default=None, max_length=500)
+
+
+@router.post("/checkout/{attempt_id}/fail")
+def fail_checkout(attempt_id: uuid.UUID, body: CheckoutFailIn, p: Principal = Depends(require_student),
+                  db: Session = Depends(get_db)):
+    """The window was closed or reported a failure. Nothing was confirmed, so nothing was charged on this attempt.
+
+    Only an attempt that was never confirmed is closed. One that is CHARGING or PAID is left exactly as it is — a fail
+    URL replayed after a success cannot undo it — and the answer then says so.
+    """
+    pay, order = _attempt(db, attempt_id, p.id)
+    category = billing_svc.checkout_failure_category(body.code)
+    if pay.status == "CHECKOUT":
+        _close_attempt(pay, "CANCELLED" if category == "PAYMENT_CANCELLED" else "FAILED", body.code or "UNKNOWN")
+        open_left = db.scalar(select(func.count()).select_from(Payment).where(
+            Payment.order_id == order.id, Payment.status.in_(("CHECKOUT", "CHARGING")), Payment.id != pay.id)) or 0
+        if order.status == OrderStatus.PENDING and order.payment_state == "CHECKOUT_PENDING" and not open_left:
+            settle_initial_state(db, order)
+        audit(db, action="order.checkout_failed", entity_type="order", entity_id=order.id, actor=p, subject_user_id=p.id,
+              detail={"attempt": pay.attempt, "rail": billing_svc.RAIL_CHECKOUT, "provider_code": (body.code or "")[:64],
+                      "provider_message": (body.message or "")[:300], "category": category})
+    db.commit()
+    return {"code": category, "attempt_status": pay.status, "order": _order_out(db, order)}
 
 
 @router.get("/orders/{order_id}")

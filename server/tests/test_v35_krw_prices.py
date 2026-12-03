@@ -74,9 +74,14 @@ def test_a_korean_card_buys_at_the_won_price_once(client, toss, student, db, cod
 def test_an_international_card_still_buys_at_the_dollar_price(client, toss, student):  # noqa: F811
     order = _buy(client, student["h"], payment_method_kind="FOREIGN_CARD").json()
     assert (order["currency"], order["amount_minor"]) == ("USD", USD["BASIC"])
-    _register(client, student["h"], kind="FOREIGN_CARD", order_id=order["order_id"])
-    assert _pay(client, student["h"], order).json()["status"] == "PAID"
-    assert toss.charges[0]["currency"] == "USD"
+    # An international card is never registered: it pays once in the provider window (test_v36_foreign_checkout.py).
+    start = client.post(f"{API}/me/orders/{order['order_id']}/checkout", headers=student["h"], json={
+        "amount_minor": order["amount_minor"], "currency": "USD", "one_time_confirmed": True, "locale": "en"}).json()
+    assert start["request"]["amount"] == {"currency": "USD", "value": 179}
+    r = client.post(f"{API}/me/checkout/{start['attempt_id']}/confirm", headers=student["h"], json={
+        "payment_key": "pk_usd", "order_id": start["request"]["orderId"], "amount": "179"})
+    assert r.json()["status"] == "PAID", r.text
+    assert not toss.charges and len(toss.confirms) == 1
 
 
 def test_a_saved_method_decides_the_list_whatever_the_page_said(client, toss, student):  # noqa: F811

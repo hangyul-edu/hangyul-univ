@@ -818,9 +818,9 @@ def checkout(body: CheckoutIn, request: Request, p: Principal = Depends(require_
             raise HTTPException(409, {"code": "UPGRADE_POLICY_REQUIRED", "current": current.product_code, "target": prod.code,
                                       "message": "Upgrade pricing has not been set yet. The Hangyul Univ team will arrange it with you."})
     # The gate runs **before** an order exists: a refusal that still leaves a PENDING order behind is not a
-    # refusal, it is a row for the reconciler to find later. With Toss, an order can only ever be paid on the
-    # billing-key rail, on a merchant that settles the order's own currency — there is no conversion and no
-    # ordinary-payment fallback — so if no payment method could pay it, it is not created.
+    # refusal, it is a row for the reconciler to find later. With Toss, an order can only ever be paid on its method's
+    # rail (billing key, or the international-card one-time window), on a merchant that settles the order's own
+    # currency — there is no conversion and no fallback — so if no payment method could pay it, it is not created.
     settings = get_settings()
     if settings.payment_provider == "toss":
         from app.services import billing as billing_svc
@@ -1013,6 +1013,13 @@ def _order_payload(db: Session, order: Order, prod: ServiceProduct) -> dict:
     # What the receipt says about how it was paid: kind, network, last four. Never a credential, and it survives the
     # method being removed later — the row keeps its masked label.
     used = db.get(StudentPaymentMethod, pay.payment_method_id) if pay is not None and pay.payment_method_id else None
+    if used is not None:
+        paid_with = {"kind": used.kind, "brand": used.card_brand, "masked_number": used.masked_number}
+    elif pay is not None and pay.method_kind:
+        # The one-time window saves no method: the receipt names the kind ("International card") and nothing more.
+        paid_with = {"kind": pay.method_kind, "brand": None, "masked_number": None}
+    else:
+        paid_with = None
     return {
         "order_id": str(order.id),
         "status": order.status.value,
@@ -1026,7 +1033,9 @@ def _order_payload(db: Session, order: Order, prod: ServiceProduct) -> dict:
         "payment_state": order.payment_state,
         "one_time": True,
         "method": raw.get("method"),
-        "paid_with": {"kind": used.kind, "brand": used.card_brand, "masked_number": used.masked_number} if used else None,
+        "paid_with": paid_with,
+        #: BILLING_KEY (a saved method charged once) or CHECKOUT (Toss's one-time window). Either way: one-time.
+        "rail": pay.rail if pay is not None else None,
         "catalog_version": order.catalog_version,
         "receipt_url": raw.get("receiptUrl"),
         "refunded_amount_minor": order.refund_amount_minor or 0,
@@ -1048,8 +1057,9 @@ def cancel_order(order_id: uuid.UUID, p: Principal = Depends(require_student), d
             # A charge is in flight and may yet succeed: cancelling now could leave a paid, cancelled order.
             raise HTTPException(409, detail={"code": "PAYMENT_IN_PROGRESS", "message": "A payment for this order is being processed."})
         order.status, order.payment_state = OrderStatus.CANCELLED, "CANCELLED"
-        pay = db.scalar(select(Payment).where(Payment.order_id == order.id).order_by(Payment.created_at.desc()))
-        if pay is not None and pay.status == "PENDING":
+        # A window attempt that was opened but never confirmed is closed with the order: a late return from it finds a
+        # cancelled order and confirms nothing.
+        for pay in db.scalars(select(Payment).where(Payment.order_id == order.id, Payment.status.in_(("PENDING", "CHECKOUT")))):
             pay.status = "CANCELLED"
         db.commit()
     prod = db.get(ServiceProduct, order.product_id)
