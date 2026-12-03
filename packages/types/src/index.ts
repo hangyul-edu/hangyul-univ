@@ -486,8 +486,14 @@ export interface OrderResult {
   one_time: true;
 }
 export type PaymentState =
-  | 'PENDING' | 'PAYMENT_METHOD_REQUIRED' | 'BILLING_AUTH_PENDING' | 'BILLING_KEY_READY' | 'CHARGING'
+  | 'PENDING' | 'PAYMENT_METHOD_REQUIRED' | 'BILLING_AUTH_PENDING' | 'BILLING_KEY_READY'
+  /** International card: payable in Toss's one-time window / the window was opened (nothing approved yet). */
+  | 'CHECKOUT_READY' | 'CHECKOUT_PENDING'
+  /** A charge or confirm was sent and its outcome is being checked with the provider. Never "not charged". */
+  | 'CHARGING'
   | 'PAID' | 'FAILED' | 'CANCELLED' | 'REFUNDED' | 'PARTIALLY_REFUNDED';
+/** BILLING_KEY: a saved method charged once. CHECKOUT: Toss's hosted one-time window (international cards). */
+export type PaymentRail = 'BILLING_KEY' | 'CHECKOUT';
 export interface PaymentResult {
   order_id: UUID; status: string; product_code: string; product_name: string;
   kind?: string; add_on_code?: string | null;
@@ -496,6 +502,8 @@ export interface PaymentResult {
   method: string | null; receipt_url: string | null; refunded_amount_minor?: number;
   /** How it was paid, as the receipt says it. Masked by the server; survives the method being removed. */
   paid_with?: { kind: PaymentMethodKind; brand: string | null; masked_number: string | null } | null;
+  /** Which rail took the payment. Both are one-time; there is no renewal on either. */
+  rail?: PaymentRail | null;
   catalog_version?: string | null;
   assignment?: { organization: string; organization_id: UUID } | null;
   already_paid?: boolean;
@@ -1704,8 +1712,8 @@ export interface PaymentOptions {
   live_payment_enabled: boolean;
   one_time: true;
   recurring: false;
-  rail: 'BILLING_KEY';
-  methods: { kind: PaymentMethodKind; available: boolean; reason: string | null; currency: string | null }[];
+  rails?: PaymentRail[];
+  methods: { kind: PaymentMethodKind; available: boolean; reason: string | null; currency: string | null; rail?: PaymentRail }[];
   saved: StudentPaymentMethod[];
   order: PaymentResult | null;
 }
@@ -1714,6 +1722,26 @@ export interface PaymentOptions {
  * `POST /me/payment-methods/registrations` — what the browser needs to open Toss's hosted registration
  * window. `client_key` is the merchant's **public** key; nothing secret is here.
  */
+/**
+ * `POST /me/orders/{id}/checkout` — one attempt at paying an order in Toss's hosted one-time window (international
+ * cards only). `request` is passed to `requestPayment` as is; `client_key` is the merchant's **public** key.
+ */
+export interface CheckoutStart {
+  attempt_id: UUID;
+  order_id: UUID;
+  rail: 'CHECKOUT';
+  kind: PaymentMethodKind;
+  sdk: string;
+  client_key: string;
+  customer_key: string;
+  request: Record<string, unknown> & { orderId: string; amount: { currency: string; value: number } };
+  amount_minor: number;
+  currency: string;
+  mode: 'test' | 'live';
+}
+/** The customer-safe outcome of a window that failed or was closed. Never the provider's own code. */
+export type CheckoutFailure = 'PAYMENT_CANCELLED' | 'CARD_DECLINED' | 'AUTH_FAILED' | 'PROVIDER_UNAVAILABLE' | 'PAYMENT_FAILED';
+
 export interface PaymentRegistration {
   registration_id: UUID;
   kind: PaymentMethodKind;

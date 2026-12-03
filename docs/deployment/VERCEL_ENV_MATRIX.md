@@ -28,7 +28,7 @@ M = Marketing (`hangyul-univ`), S = Student, A = Agency, U = University, API = `
 | `HG_TURNSTILE_SITE_KEY` / `HG_TURNSTILE_SECRET_KEY` | | | | | ✓ | production widget for the four hostnames | | secret **yes** | signup / login CAPTCHA |
 | `SENDGRID_API_KEY`, `SENDGRID_FROM_EMAIL`, `SENDGRID_FROM_NAME` | | | | | ✓ | | | key **yes** | e-mail verification |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`, `TWILIO_MESSAGING_SERVICE_SID` | | | | | ✓ | | | **yes** | SMS verification |
-| `HG_PAYMENT_PROVIDER`, `HG_TOSS_ENV`, `HG_TOSS_RETURN_ORIGIN`, `HG_TOSS_*_MID/CLIENT_KEY/SECRET_KEY/SECURITY_KEY` | | | | | ✓ | production refuses Toss test keys; live keys only after merchant approval | test keys allowed | **yes** | `HG_TOSS_RETURN_ORIGIN=https://app.univ.talkhangyul.com` |
+| `HG_PAYMENT_PROVIDER`, `HG_TOSS_ENV`, `HG_TOSS_RETURN_ORIGIN`, `HG_TOSS_{DOMESTIC,EASYPAY}_BILLING_{MID,CLIENT_KEY,SECRET_KEY,SECURITY_KEY,CURRENCY}`, `HG_TOSS_FOREIGN_CHECKOUT_{MID,CLIENT_KEY,SECRET_KEY,SECURITY_KEY,CURRENCY}` (international-card one-time window, USD), `HG_TOSS_CAPABILITY_<METHOD>`, `HG_LIVE_PAYMENT_ENABLED` | | | | | ✓ | production refuses Toss test keys; live keys only after merchant approval; a method is offered live only when its capability is `VERIFIED` | test keys allowed | **yes** (secret/security keys; `*_FILE` mounts accepted) | `HG_TOSS_RETURN_ORIGIN=https://app.univ.talkhangyul.com` — the window returns to `/services/payment/return` |
 
 
 `VITE_DEMO_LOGINS` and `VITE_REVIEW_MODE` were removed in V32 with the features they switched; no build reads them.

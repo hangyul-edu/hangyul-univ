@@ -216,6 +216,12 @@ class Payment(IdMixin, TimestampMixin, Base):
     attempt: Mapped[int | None] = mapped_column(Integer)
     payment_method_id: Mapped[uuid.UUID | None] = fk("student_payment_methods.id", nullable=True, ondelete="SET NULL")
     failure_code: Mapped[str | None] = mapped_column(String(64))
+    #: V36 — which rail took (or is taking) this attempt: BILLING_KEY (a saved method charged once) or CHECKOUT (Toss's
+    #: hosted one-time window, confirmed once). NULL on rows older than the second rail and on the demo provider.
+    rail: Mapped[str | None] = mapped_column(String(16))
+    #: V36 — the kind of payment method (`FOREIGN_CARD`, …). A one-time window payment has no saved method to point at,
+    #: so the receipt reads the kind from here.
+    method_kind: Mapped[str | None] = mapped_column(String(24))
 
 
 class PartnerContract(IdMixin, TimestampMixin, Base):

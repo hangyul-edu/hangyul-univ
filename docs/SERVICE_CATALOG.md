@@ -20,7 +20,9 @@ Gates: `npm run qa:plans-v29`, `npm run qa:addons-v29`.
 
 - `prices: { USD: 17_900, KRW: 239_000 }` per plan in `plans.ts`, in each currency's minor unit (cents; the won has none).
   Neither list is computed from the other: no exchange rate is read anywhere, at checkout or elsewhere.
-- **The payment method decides the list**, because a Toss merchant settles exactly one currency. The interface language
+- **The payment method decides the list**, because a Toss merchant settles exactly one currency: a Korean card, Toss Pay or
+  Naver Pay pays the won list on the billing-key rail; an international card pays the dollar list once in Toss's hosted
+  one-time window (international cards only — Toss's automatic payment takes domestic cards only). The interface language
   does not. Before a method is chosen the page shows one list (won for a Korean reader or when only won methods are
   available, dollars otherwise); the checkout always restates amount, currency and method before the charge.
 - **The server prices the order.** `POST /me/orders` takes a plan code and the payment method (saved id, or the kind about to
@@ -100,7 +102,7 @@ appointment's `duration_minutes`, never a plan property.
 **A range is not a charge.** The operator offers one exact unit price inside the range (or a quote and its written
 scope); the student sees service, scope, quantity and the exact USD amount. Lifecycle:
 `OFFERED → (approve) AWAITING_PAYMENT + ADD_ON order → (paid) ACTIVE → COMPLETED` / `DECLINED` / `CANCELLED`. Nothing
-is granted before payment (a one-time billing-key charge of the exact approved amount, the same checkout as a plan — [`payments/BILLING.md`](payments/BILLING.md)); approving twice returns the same order; activation is idempotent; every step is audited and
+is granted before payment (one payment of the exact approved USD amount — today an international card in Toss's one-time window, the same checkout as a plan — [`payments/BILLING.md`](payments/BILLING.md)); approving twice returns the same order; activation is idempotent; every step is audited and
 tracked (`add_on_offered`, `add_on_approved`, `add_on_purchased`). Code: `server/app/services/addons.py`.
 
 ## Upgrades

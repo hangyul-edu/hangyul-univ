@@ -1,21 +1,29 @@
-"""Toss Payments **billing-key rail** — the only way this product takes real money.
+"""Toss Payments — the two rails this product takes real money on.
 
-Owner decision (final product pass, non-negotiable): every real purchase goes
+Hangyul's products are one-time purchases. Nothing in this module, or anywhere else in the server,
+schedules, renews or repeats a charge. Which rail a purchase uses is fixed by the kind of payment method:
 
-    payment-method registration  →  billing key  →  ONE server-side charge  →  PAID  →  entitlement
+    BILLING_KEY  (Korean card, Toss Pay, Naver Pay — KRW list)
+        payment-method registration → billing key → ONE server-side charge → PAID → entitlement
 
-Hangyul's products remain one-time purchases. A billing key is a payment-method token; nothing in this
-module, or anywhere else in the server, schedules, renews or repeats a charge. There is no ordinary
-payment rail to fall back to: no ``/v1/payments/confirm``, no 결제창 ``requestPayment`` and no raw-card
-key-in. A method whose merchant cannot do billing is *unavailable*, never rerouted.
+    CHECKOUT     (international card — USD list)
+        Toss-hosted one-time payment window, international cards only → return URL
+        → ONE server-side confirm (``POST /v1/payments/confirm``) → PAID → entitlement
+
+Why two (owner decision, 2026-12): Toss's automatic-payment product does not take foreign cards —
+"현재 자동결제 결제수단은 국내에서 발급한 카드만 지원합니다. 해외카드, 해외결제는 지원하지 않습니다." — so an
+international card is paid through the hosted one-time window instead, on its own merchant configuration.
+There is still no raw-card key-in anywhere, and a method whose merchant cannot do its rail is
+*unavailable*, never rerouted to the other one.
 
 ## What this module is
 
-* ``merchants()`` — the three owner-provided 자동결제 configurations, one per kind of method.
+* ``merchants()`` — the owner-provided merchant configurations: two 자동결제 (domestic card, easy pay) and
+  one 결제창 one-time configuration for international cards.
 * ``availability()`` — whether a kind may be offered right now, and the exact reason when it may not.
-* ``BillingClient`` — the five Toss calls the product needs, each authenticated with the merchant's
-  secret key: issue a billing key from the hosted registration's ``authKey``, charge it, delete it,
-  look a payment up, cancel (refund) a payment.
+* ``BillingClient`` — the Toss calls the product needs, each authenticated with the merchant's secret
+  key: issue a billing key from the hosted registration's ``authKey``, charge it, delete it, confirm a
+  one-time window payment, look a payment up, cancel (refund) a payment.
 * small helpers that keep credentials where they belong: opaque customer keys, the sealed billing
   key, its fingerprint.
 
@@ -25,8 +33,10 @@ key-in. A method whose merchant cannot do billing is *unavailable*, never rerout
    and no exception message carries a request body, an ``authKey`` or a billing key.
 2. **Card data never reaches Hangyul.** Registration happens in Toss's hosted window; what comes back
    is Toss's own masked echo, of which only the brand, issuer and last four digits are kept.
-3. **The amount is the server's.** ``charge`` takes the order's stored minor units.
-4. **A billing key is not a payment.** Issuing one changes nothing about any order.
+3. **The amount is the server's.** ``charge`` and ``confirm`` take the order's stored minor units.
+4. **A billing key is not a payment, and neither is a return from the window.** Issuing a key, or a
+   browser arriving at the success URL, changes nothing about any order; only Toss reporting DONE for
+   exactly the stored amount and currency does.
 """
 
 from __future__ import annotations
@@ -52,17 +62,38 @@ TOSS_PAY = "TOSS_PAY"
 NAVER_PAY = "NAVER_PAY"
 METHOD_KINDS = (DOMESTIC_CARD, FOREIGN_CARD, TOSS_PAY, NAVER_PAY)
 
-#: kind → (merchant settings prefix, capability setting)
+#: The two rails. A kind belongs to exactly one, and is never moved to the other at run time.
+RAIL_BILLING_KEY = "BILLING_KEY"
+RAIL_CHECKOUT = "CHECKOUT"
+BILLING_KINDS = (DOMESTIC_CARD, TOSS_PAY, NAVER_PAY)
+CHECKOUT_KINDS = (FOREIGN_CARD,)
+
+
+def rail_of(kind: str) -> str:
+    return RAIL_CHECKOUT if kind in CHECKOUT_KINDS else RAIL_BILLING_KEY
+
+
+#: kind → (merchant, capability setting)
 _KIND_MERCHANT = {
     DOMESTIC_CARD: ("domestic", "toss_capability_domestic_card"),
-    FOREIGN_CARD: ("foreign", "toss_capability_foreign_card"),
+    FOREIGN_CARD: ("foreign_checkout", "toss_capability_foreign_card"),
     TOSS_PAY: ("easypay", "toss_capability_toss_pay"),
     NAVER_PAY: ("easypay", "toss_capability_naver_pay"),
 }
 
-#: The MIDs the owner contracted, by merchant. A live deployment configured with anything else is a
-#: deployment pointed at somebody else's merchant, and the release gate refuses it.
-EXPECTED_LIVE_MIDS = {"domestic": "bill_talko18s0", "foreign": "bill_talkoab1", "easypay": "bill_talkspm0"}
+#: merchant → (settings prefix, environment prefix, rail)
+_MERCHANT_SETTINGS = {
+    "domestic": ("toss_domestic_billing", "HG_TOSS_DOMESTIC_BILLING", RAIL_BILLING_KEY),
+    "easypay": ("toss_easypay_billing", "HG_TOSS_EASYPAY_BILLING", RAIL_BILLING_KEY),
+    "foreign_checkout": ("toss_foreign_checkout", "HG_TOSS_FOREIGN_CHECKOUT", RAIL_CHECKOUT),
+}
+MERCHANT_KEYS = tuple(_MERCHANT_SETTINGS)
+
+#: The 자동결제 MIDs the owner contracted, by merchant. A live deployment configured with anything else is a
+#: deployment pointed at somebody else's merchant, and the release gate refuses it. The international one-time
+#: (결제창) MID has not been given to the codebase: it is whatever HG_TOSS_FOREIGN_CHECKOUT_MID says, and the
+#: release gate holds it to the MID recorded with its live evidence in docs/payments/live-capabilities.json.
+EXPECTED_LIVE_MIDS = {"domestic": "bill_talko18s0", "easypay": "bill_talkspm0"}
 
 #: The order's payment state machine. ``Order.status`` stays the coarse commercial fact.
 PAYMENT_STATES = (
@@ -70,7 +101,9 @@ PAYMENT_STATES = (
     "PAYMENT_METHOD_REQUIRED",  # the student has no usable saved method for this order
     "BILLING_AUTH_PENDING",     # the hosted registration window is open
     "BILLING_KEY_READY",        # a usable method exists; nothing has been charged
-    "CHARGING",                 # a charge was sent and its outcome is not yet known here
+    "CHECKOUT_READY",           # (one-time rail) the order can be paid in the hosted window; nothing opened yet
+    "CHECKOUT_PENDING",         # (one-time rail) the hosted payment window was opened; nothing approved yet
+    "CHARGING",                 # a charge / confirm was sent and its outcome is not yet known ("reconciling")
     "PAID",                     # one successful charge — the only state that activates anything
     "FAILED",                   # the last charge attempt was refused; the order can be retried
     "CANCELLED",
@@ -84,6 +117,12 @@ APPROVAL_TIMEOUT = 65.0
 #: How long a hosted registration may take before its return is refused.
 REGISTRATION_TTL_SECONDS = 30 * 60
 
+#: A one-time window payment that Toss still reports as authenticated-but-unapproved (IN_PROGRESS / READY) is
+#: treated as possibly in flight for this long. Toss: "결제 인증이 유효한 10분 안에 상점에서 결제 승인 API를
+#: 호출하지 않으면 해당 결제는 만료됩니다", while EXPIRED is described as "결제 유효 시간 30분이 지나"
+#: (docs.tosspayments.com/reference, read 2026-12-03). The longer figure, plus slack, is the safe one.
+CHECKOUT_VALIDITY_SECONDS = 35 * 60
+
 SDK_URL = "https://js.tosspayments.com/v2/standard"
 
 #: What `requestBillingAuth` is called with, per kind. From Toss's own published SDK types
@@ -93,7 +132,6 @@ SDK_URL = "https://js.tosspayments.com/v2/standard"
 #: `VERIFIED` capability every live method needs. There is no entry here, and no server API, for anything else.
 _BILLING_AUTH: dict[str, dict[str, str]] = {
     DOMESTIC_CARD: {"method": "CARD"},
-    FOREIGN_CARD: {"method": "CARD"},
     TOSS_PAY: {"method": "CARD", "flowMode": "DIRECT", "easyPay": "TOSSPAY"},
     NAVER_PAY: {"method": "CARD", "flowMode": "DIRECT", "easyPay": "NAVERPAY"},
 }
@@ -105,19 +143,46 @@ def billing_auth_request(kind: str) -> dict[str, str]:
     return dict(_BILLING_AUTH[kind])
 
 
+#: `card.language` values the 결제창(구버전) `requestPayment` accepts: "`KO`(한국어), `EN`(영어), `JA`(일본어), `ZH`(중국어) 중
+#: 하나로 설정할 수 있어요" (docs.tosspayments.com/sdk/v2/js/payment, read 2026-12-03). Any other locale reads English.
+_WINDOW_LANGUAGE = {"ko": "KO", "en": "EN", "ja": "JA", "zh": "ZH"}
+
+
+def checkout_language(locale: str | None) -> str:
+    return _WINDOW_LANGUAGE.get((locale or "en").split("-")[0].lower(), "EN")
+
+
+def checkout_request(kind: str, *, locale: str | None) -> dict:
+    """The method-specific part of the one-time window call (`payment().requestPayment`). Public values.
+
+    `card.useInternationalCardOnly: true` — "`true`로 설정하면 해외카드 결제가 가능한 다국어 결제창이 열립니다"
+    (docs.tosspayments.com/sdk/v2/js/payment, read 2026-12-03). The domestic card list and every easy pay are
+    therefore never offered in this window: a Korean card is paid on the billing-key rail at the won price.
+    """
+    if kind not in CHECKOUT_KINDS:
+        raise ValueError(f"{kind} is not paid in the one-time window")
+    return {"method": "CARD", "card": {"useInternationalCardOnly": True, "flowMode": "DEFAULT", "useEscrow": False,
+                                       "useCardPoint": False, "language": checkout_language(locale)}}
+
+
 _CAPABILITY_VALUES = ("UNVERIFIED", "VERIFIED", "BLOCKED")
 
 
 @dataclass(frozen=True)
 class Merchant:
-    """One owner-provided 자동결제 configuration. ``repr`` never shows a key."""
+    """One owner-provided merchant configuration. ``repr`` never shows a key."""
 
-    key: str                 # domestic | foreign | easypay
+    key: str                 # domestic | easypay | foreign_checkout
     mid: str | None
     client_key: str | None
     secret_key: str | None
     security_key: str | None
     currency: str
+    rail: str = RAIL_BILLING_KEY
+
+    @property
+    def env_name(self) -> str:
+        return _MERCHANT_SETTINGS[self.key][1]
 
     @property
     def configured(self) -> bool:
@@ -132,25 +197,28 @@ class Merchant:
         return (self.secret_key or "").startswith("live_") and (self.client_key or "").startswith("live_")
 
     def __repr__(self) -> str:  # noqa: D105
-        return f"Merchant(key={self.key!r}, mid={self.mid!r}, currency={self.currency!r}, configured={self.configured})"
+        return (f"Merchant(key={self.key!r}, rail={self.rail!r}, mid={self.mid!r}, currency={self.currency!r}, "
+                f"configured={self.configured})")
 
     __str__ = __repr__
 
 
 def merchant(key: str, s: Settings | None = None) -> Merchant:
     s = s or get_settings()
+    prefix, _env, rail = _MERCHANT_SETTINGS[key]
     return Merchant(
         key=key,
-        mid=getattr(s, f"toss_{key}_billing_mid"),
-        client_key=getattr(s, f"toss_{key}_billing_client_key"),
-        secret_key=getattr(s, f"toss_{key}_billing_secret_key"),
-        security_key=getattr(s, f"toss_{key}_billing_security_key"),
-        currency=(getattr(s, f"toss_{key}_billing_currency") or "").upper(),
+        mid=getattr(s, f"{prefix}_mid"),
+        client_key=getattr(s, f"{prefix}_client_key"),
+        secret_key=getattr(s, f"{prefix}_secret_key"),
+        security_key=getattr(s, f"{prefix}_security_key"),
+        currency=(getattr(s, f"{prefix}_currency") or "").upper(),
+        rail=rail,
     )
 
 
 def merchants(s: Settings | None = None) -> list[Merchant]:
-    return [merchant(k, s) for k in ("domestic", "foreign", "easypay")]
+    return [merchant(k, s) for k in MERCHANT_KEYS]
 
 
 def merchant_for_kind(kind: str, s: Settings | None = None) -> Merchant:
@@ -197,8 +265,9 @@ def availability(kind: str, *, currency: str | None = None, s: Settings | None =
         return no("PROVIDER_NOT_TOSS")
     if not m.configured:
         return no("NOT_CONFIGURED")
-    if not crypto.configured():
-        # A billing key that cannot be sealed is one this product does not accept.
+    if m.rail == RAIL_BILLING_KEY and not crypto.configured():
+        # A billing key that cannot be sealed is one this product does not accept. (The one-time rail stores no
+        # credential at all, so it does not need the envelope key.)
         return no("ENCRYPTION_NOT_CONFIGURED")
     if mode == "live":
         # Live means live keys, and nothing else: a `test_` key under HG_TOSS_ENV=live would take real
@@ -214,7 +283,7 @@ def availability(kind: str, *, currency: str | None = None, s: Settings | None =
     cap = capability(kind, s)
     if cap == "BLOCKED":
         return no("PROVIDER_CAPABILITY_BLOCKED")
-    if kind not in _BILLING_AUTH:
+    if kind not in _BILLING_AUTH and kind not in CHECKOUT_KINDS:
         return no("PROVIDER_SPEC_REQUIRED")
     if mode == "live" and cap != "VERIFIED":
         return no("CAPABILITY_UNVERIFIED")
@@ -234,22 +303,24 @@ def production_violations(s: Settings) -> list[str]:
         out.append("HG_TOSS_ENV must be live in production.")
     configured = [m for m in merchants(s) if m.mid or m.client_key or m.secret_key]
     if not any(m.configured for m in configured):
-        out.append("No Toss billing merchant is configured (HG_TOSS_*_BILLING_MID / CLIENT_KEY / SECRET_KEY).")
+        out.append("No Toss merchant is configured (HG_TOSS_*_BILLING_* / HG_TOSS_FOREIGN_CHECKOUT_*: MID, CLIENT_KEY, SECRET_KEY).")
     for m in configured:
-        name = f"HG_TOSS_{m.key.upper()}_BILLING"
+        name = m.env_name
         if not m.configured:
             out.append(f"{name}_MID, _CLIENT_KEY and _SECRET_KEY must be set together.")
             continue
         if m.is_test_keyed or not m.is_live_keyed:
             out.append(f"{name} uses a key that is not a live key.")
-        if m.mid != EXPECTED_LIVE_MIDS[m.key]:
+        if m.key in EXPECTED_LIVE_MIDS and m.mid != EXPECTED_LIVE_MIDS[m.key]:
             out.append(f"{name}_MID is not the contracted live MID for this merchant.")
+        if m.rail == RAIL_CHECKOUT and m.mid in EXPECTED_LIVE_MIDS.values():
+            out.append(f"{name}_MID is a 자동결제 (billing) MID; the one-time window needs its own merchant configuration.")
         if not m.security_key:
             out.append(f"{name}_SECURITY_KEY is required in production (webhook verification).")
     for name, origin in (("HG_TOSS_RETURN_ORIGIN", s.toss_return_origin), ("HG_PUBLIC_API_ORIGIN", s.public_api_origin)):
         if not public_https_origin(origin):
             out.append(f"{name} must be a public https:// origin (not localhost, not a tunnel).")
-    if not _envelope_key_valid(s):
+    if any(m.configured and m.rail == RAIL_BILLING_KEY for m in configured) and not _envelope_key_valid(s):
         out.append("HG_PAYMENT_TOKEN_ENCRYPTION_KEY (32 bytes, base64url) is required to store billing keys.")
     return out
 
@@ -480,6 +551,26 @@ class BillingClient:
                           idempotency_key=idempotency_key, timeout=APPROVAL_TIMEOUT)
         return self._charge(self._ok(r, "The payment was not approved."))
 
+    # -- 2b · confirm a one-time window payment ----------------------------------------------
+    def confirm(self, *, payment_key: str, provider_order_id: str, amount_minor: int, currency: str,
+                idempotency_key: str) -> Charge:
+        """``POST /v1/payments/confirm`` — approve the payment the hosted window authenticated, once.
+
+        Body ``{paymentKey, orderId, amount}`` (docs.tosspayments.com/reference, 결제 승인). ``amount`` is the
+        **order's** stored figure in the merchant's unit — never the one on the return URL, which the caller has
+        already compared and discarded. The merchant settles one currency, so an order in any other currency is
+        refused here rather than sent. The response's own currency and total are checked again by the caller.
+        """
+        if self.merchant.rail != RAIL_CHECKOUT:
+            raise ProviderError("NOT_SUPPORTED_METHOD", "This merchant does not take one-time window payments.")
+        if currency.upper() != self.merchant.currency:
+            raise ProviderError("CURRENCY_MISMATCH", "This payment method cannot be charged in the order's currency.")
+        r = self._request("POST", "/v1/payments/confirm",
+                          json={"paymentKey": payment_key, "orderId": provider_order_id,
+                                "amount": to_provider_amount(amount_minor, currency)},
+                          idempotency_key=idempotency_key, timeout=APPROVAL_TIMEOUT)
+        return self._charge(self._ok(r, "The payment was not approved."))
+
     # -- 3 · delete the credential -------------------------------------------------------------
     def revoke(self, *, billing_key: str) -> bool:
         """``DELETE /v1/billing/{billingKey}``. ``True`` if it is gone now, ``False`` if it already was."""
@@ -548,6 +639,16 @@ class BillingClient:
         )
 
 
+def amount_matches(provider_amount: str | int | float | None, amount_minor: int, currency: str) -> bool:
+    """Does the amount Toss put on the return URL equal the order's? Compared exactly, in minor units."""
+    if provider_amount is None or str(provider_amount).strip() == "":
+        return False
+    try:
+        return from_provider_amount(str(provider_amount).strip(), currency) == amount_minor
+    except (TypeError, ValueError):
+        return False
+
+
 def client_for_kind(kind: str) -> BillingClient:
     return BillingClient(merchant_for_kind(kind))
 
@@ -600,6 +701,33 @@ FAILURE_CATEGORIES = {
 
 def failure_category(code: str | None) -> str:
     return FAILURE_CATEGORIES.get(code or "", "PAYMENT_FAILED")
+
+
+#: The one-time window's failures, collapsed into the five things a customer can be told: they cancelled, the
+#: card said no, the card's authentication failed, the provider was unavailable, or something else. The raw
+#: provider code and message stay in the audit log; the browser only ever receives one of these.
+CHECKOUT_CATEGORIES = ("PAYMENT_CANCELLED", "CARD_DECLINED", "AUTH_FAILED", "PROVIDER_UNAVAILABLE", "PAYMENT_FAILED")
+_CHECKOUT_FROM_BILLING = {
+    "AUTH_CANCELLED": "PAYMENT_CANCELLED",
+    "CARD_DECLINED": "CARD_DECLINED", "INSUFFICIENT_FUNDS": "CARD_DECLINED", "LIMIT_EXCEEDED": "CARD_DECLINED",
+    "EXPIRED_CARD": "CARD_DECLINED", "SUSPENDED_CARD": "CARD_DECLINED",
+    "AUTH_FAILED": "AUTH_FAILED",
+    "PROVIDER_TEMPORARY": "PROVIDER_UNAVAILABLE", "METHOD_UNAVAILABLE": "PROVIDER_UNAVAILABLE",
+    "CURRENCY_MISMATCH": "PROVIDER_UNAVAILABLE",
+}
+#: Window / confirm codes the billing table does not already know.
+_CHECKOUT_EXTRA = {
+    "PAY_PROCESS_ABORTED": "AUTH_FAILED", "FAILED_3DS_AUTHENTICATION": "AUTH_FAILED", "INVALID_PASSWORD": "AUTH_FAILED",
+    "NOT_FOUND_PAYMENT_SESSION": "AUTH_FAILED", "UNAUTHORIZED_PAYMENT": "AUTH_FAILED",
+    "NOT_SUPPORTED_INSTALLMENT_PLAN_CARD_OR_MERCHANT": "CARD_DECLINED", "INVALID_CARD_INSTALLMENT_PLAN": "CARD_DECLINED",
+    "EXCEED_MAX_AUTH_COUNT": "CARD_DECLINED",
+}
+
+
+def checkout_failure_category(code: str | None) -> str:
+    if code in _CHECKOUT_EXTRA:
+        return _CHECKOUT_EXTRA[code]
+    return _CHECKOUT_FROM_BILLING.get(failure_category(code), "PAYMENT_FAILED")
 
 
 #: Codes that say the *merchant* cannot do this, not that this card was refused. They are an operations

@@ -1,11 +1,11 @@
 """Payment provider abstraction.
 
-Real money is taken on exactly one rail: Toss Payments **billing keys** (`app/services/billing.py`,
-`app/api/v1/billing.py`). This module holds what is shared around it — the provider switch, the two error
-types, the development-only demo provider, and `sanitize()`.
+Real money is taken on two Toss Payments rails, both one-time and both in `app/services/billing.py` /
+`app/api/v1/billing.py`: **billing keys** (Korean card, Toss Pay, Naver Pay) and, for international cards only,
+Toss's **hosted one-time window** confirmed once by the server. This module holds what is shared around them —
+the provider switch, the two error types, the development-only demo provider, and `sanitize()`.
 
-There is deliberately no one-time payment adapter here any more: no `/v1/payments/confirm`, no 결제창, no
-key-in. The owner's rule is billing-key-only, with no ordinary-payment fallback.
+There is no other payment adapter here: no key-in, and no confirm outside the international-card window's client.
 
 `sanitize()` keeps the handful of fields a human needs to reconcile a payment and drops everything else
 Toss returns, including the masked card number — a PAN fragment is still cardholder data.

@@ -135,7 +135,7 @@ export function Paid({ result }: { result: PaymentResult }) {
       <dl className="sv16-return__facts">
         <div><dt>{t('v22.checkout.plan')}</dt><dd>{name}</dd></div>
         <div><dt>{t('v16.pay.amount')}</dt><dd className="hg-num">{formatMoney(result.amount_minor, result.currency, locale, { minor: true, gap: true })}</dd></div>
-        <div><dt>{t('billing.return.type')}</dt><dd>{t('billing.oneTime')}</dd></div>
+        <div><dt>{t('billing.return.type')}</dt><dd>{t(result.rail === 'CHECKOUT' ? 'billing.checkout.oneTimePurchase' : 'billing.oneTime')}</dd></div>
         {used && (
           <div><dt>{t('v16.pay.method')}</dt>
             <dd className="hg-num">{used.masked_number ? [used.brand, used.masked_number].filter(Boolean).join(' ') : t(KIND_LABEL[used.kind])}</dd></div>

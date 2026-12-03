@@ -1,5 +1,10 @@
 # Toss Payments — overseas card & USD multi-currency status
 
+> **Update 2026-12-03.** International cards are again paid through Toss's hosted one-time window
+> (`useInternationalCardOnly`, USD, confirmed once by the server) on a separate window merchant — not by key-in and not by
+> billing key, because Toss's automatic payment takes domestic cards only. Implemented, **not live verified**; see
+> [`BILLING.md`](BILLING.md) §2, §3 and §6.
+
 > **Historical record — not current (2026-11-18).** The one-time 결제창 route and the foreign-card key-in route described
 > below were removed. Every purchase is now taken on the billing-key rail; the current design, modes, gates and live
 > capability results are in [`BILLING.md`](BILLING.md).

@@ -625,7 +625,7 @@ def test_migration_upgrade_with_data_and_round_trip():
         iso.alembic(url, "upgrade", "head")
         eng, _sf = iso.engine_and_sessions(url)
         with eng.connect() as c:
-            assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "v35krwprices01"
+            assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "v36fcheckout01"
             assert c.execute(text("SELECT count(*) FROM universities")).scalar() == 1
         eng.dispose()
     finally:

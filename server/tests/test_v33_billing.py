@@ -5,7 +5,8 @@ that each owner MID really issues a billing key and approves a charge — is pro
 transaction and recorded in docs/payments/BILLING.md; a unit test that needs the network fails for
 reasons that are not the code's.
 
-    rail           there is one: registration → billing key → one charge. No confirm, no key-in.
+    rail           a saved method: registration → billing key → one charge. No key-in; an international card is
+                   never a billing key (tests/test_v36_foreign_checkout.py covers its one-time window rail).
     one-time       a billing key is not a payment; nothing activates before a successful charge
     ownership      another student's order, method or registration is a 404
     amount         the figure charged is the stored one; a stale echo is refused before the provider
@@ -39,7 +40,8 @@ TK, SK = "test_" + "ck_", "test_" + "sk_"
 #: Stands in for a Toss billing key. Not written in Toss's own shape, so a credential scan of the tree
 #: finds nothing here it has to think about.
 CREDENTIAL = "stand-in-credential-"
-BASIC_MINOR = 17_900
+#: The billing-key rail sells the won list (an international card pays the dollar list in the one-time window).
+BASIC_MINOR = 239_000
 
 
 # ------------------------------------------------------------------------------------------- the fake
@@ -57,6 +59,13 @@ class FakeToss:
         self.record_on_error = False       # a timeout where Toss did take the payment
         self.cancel_error = None
         self.n = 0
+        # the one-time window rail
+        self.confirms = []                 # every confirm call, as sent
+        self.approvals: dict[str, billing_svc.Charge] = {}   # Idempotency-Key → the one approval Toss made for it
+        self.confirm_error = None
+        self.confirm_status = "DONE"
+        self.confirm_amount = None         # override the amount Toss reports
+        self.confirm_currency = None       # override the currency Toss reports
 
     def client(self, merchant, **_):
         return _FakeClient(self, merchant)
@@ -103,6 +112,28 @@ class _FakeClient:
             self.f.payments[provider_order_id] = result
         return result
 
+    def confirm(self, *, payment_key, provider_order_id, amount_minor, currency, idempotency_key):
+        """Like Toss: one approval per Idempotency-Key, whatever number of times it is asked."""
+        self.f.confirms.append({"payment_key": payment_key, "provider_order_id": provider_order_id, "amount_minor": amount_minor,
+                                "currency": currency, "idempotency_key": idempotency_key, "mid": self.merchant.mid})
+        if self.merchant.rail != "CHECKOUT":
+            raise ProviderError("NOT_SUPPORTED_METHOD", "billing merchant")
+        if currency != self.merchant.currency:
+            raise ProviderError("CURRENCY_MISMATCH", "currency")
+        if idempotency_key in self.f.approvals and not self.f.confirm_error:
+            return self.f.approvals[idempotency_key]
+        result = self.f.charge_of(provider_order_id=provider_order_id, amount_minor=self.f.confirm_amount or amount_minor,
+                                  currency=self.f.confirm_currency or currency, status=self.f.confirm_status, mid=self.merchant.mid)
+        if self.f.confirm_error:
+            if self.f.record_on_error and idempotency_key not in self.f.approvals:
+                self.f.payments[provider_order_id] = result
+                self.f.approvals[idempotency_key] = result
+            raise self.f.confirm_error
+        if result.paid:
+            self.f.payments[provider_order_id] = result
+            self.f.approvals[idempotency_key] = result
+        return result
+
     def lookup_order(self, *, provider_order_id):
         self.f.lookups.append(provider_order_id)
         return self.f.payments.get(provider_order_id)
@@ -122,14 +153,14 @@ class _FakeClient:
 
 @pytest.fixture
 def toss(monkeypatch):
-    """Toss is the provider, in **test** mode, with the foreign (USD) and domestic (KRW) merchants configured."""
+    """Toss is the provider, in **test** mode: domestic and easy-pay billing (KRW), and the foreign one-time window (USD)."""
     monkeypatch.setenv(crypto.ENV_KEY, base64.urlsafe_b64encode(os.urandom(32)).decode())
     s = get_settings()
     for k, v in {
         "payment_provider": "toss", "toss_env": "test", "live_payment_enabled": False, "student_self_refund_enabled": False,
-        "toss_foreign_billing_mid": "bill_talkoab1", "toss_foreign_billing_client_key": TK + "foreignstub",
-        "toss_foreign_billing_secret_key": SK + "foreignstub", "toss_foreign_billing_security_key": "sec-foreign-stub",
-        "toss_foreign_billing_currency": "USD",
+        "toss_foreign_checkout_mid": "hgforeignusd", "toss_foreign_checkout_client_key": TK + "foreignstub",
+        "toss_foreign_checkout_secret_key": SK + "foreignstub", "toss_foreign_checkout_security_key": "sec-foreign-stub",
+        "toss_foreign_checkout_currency": "USD",
         "toss_domestic_billing_mid": "bill_talko18s0", "toss_domestic_billing_client_key": TK + "domesticstub",
         "toss_domestic_billing_secret_key": SK + "domesticstub", "toss_domestic_billing_security_key": "sec-domestic-stub",
         "toss_domestic_billing_currency": "KRW",
@@ -159,13 +190,13 @@ def _uid(db, email):
     return db.scalar(select(User).where(User.email == email)).id
 
 
-def _order(client, h, code="BASIC"):
-    r = client.post(f"{API}/me/orders", json={"product_code": code}, headers=h)
+def _order(client, h, code="BASIC", kind="DOMESTIC_CARD"):
+    r = client.post(f"{API}/me/orders", json={"product_code": code, "payment_method_kind": kind}, headers=h)
     assert r.status_code == 201, r.text
     return r.json()
 
 
-def _register(client, h, *, kind="FOREIGN_CARD", order_id=None, auth_key="auth-one-time"):
+def _register(client, h, *, kind="DOMESTIC_CARD", order_id=None, auth_key="auth-one-time"):
     start = client.post(f"{API}/me/payment-methods/registrations", json={"kind": kind, "order_id": order_id}, headers=h)
     assert start.status_code == 201, start.text
     s = start.json()
@@ -186,7 +217,7 @@ def _engagements(db, user_id) -> int:
 
 # ============================================================================================ the rail
 
-def test_there_is_exactly_one_payment_rail_and_it_is_not_an_ordinary_payment(client):
+def test_there_is_no_key_in_and_a_confirm_lives_only_in_the_one_time_client(client):
     paths = set(client.get("/openapi.json").json()["paths"]) if client.get("/openapi.json").status_code == 200 else set()
     from app.main import app
 
@@ -199,13 +230,15 @@ def test_there_is_exactly_one_payment_rail_and_it_is_not_an_ordinary_payment(cli
 
     tree = pathlib.Path(billing_svc.__file__).resolve().parents[1]
     source = "\n".join(p.read_text() for p in tree.rglob("*.py"))
-    for needle in ('"/v1/payments/confirm"', "/v1/payments/key-in", "/v1/billing/authorizations/card", "cardNumber\":"):
+    for needle in ("/v1/payments/key-in", "/v1/billing/authorizations/card", "cardNumber\":"):
         assert needle not in source, needle
+    confirms = [p.relative_to(tree).as_posix() for p in tree.rglob("*.py") if '"/v1/payments/confirm"' in p.read_text()]
+    assert confirms == ["services/billing.py"]
 
 
 def test_the_commercial_model_is_one_time_and_says_so(client, toss, student):
     body = client.get(f"{API}/me/payments/options", headers=student["h"]).json()
-    assert body["one_time"] is True and body["recurring"] is False and body["rail"] == "BILLING_KEY"
+    assert body["one_time"] is True and body["recurring"] is False and body["rails"] == ["BILLING_KEY", "CHECKOUT"]
     # No schedule exists to find: no model, column or job speaks of renewing or repeating a charge.
     from app.models import Base
 
@@ -219,10 +252,10 @@ def test_the_commercial_model_is_one_time_and_says_so(client, toss, student):
 
 def test_an_order_is_priced_by_the_server_and_carries_nothing_that_can_start_a_payment(client, toss, student, db):
     order = _order(client, student["h"])
-    assert order["amount_minor"] == BASIC_MINOR and order["currency"] == "USD" and order["status"] == "PENDING"
+    assert order["amount_minor"] == BASIC_MINOR and order["currency"] == "KRW" and order["status"] == "PENDING"
     assert order["payment_state"] == "PAYMENT_METHOD_REQUIRED" and order["one_time"] is True
     text = json.dumps(order)
-    for secret in (SK, TK, "sec-foreign-stub", "client_key", "customer_key"):
+    for secret in (SK, TK, "sec-domestic-stub", "client_key", "customer_key"):
         assert secret not in text
     # Not charged, so no charge attempt exists.
     assert db.scalar(select(func.count()).select_from(Payment).where(Payment.order_id == uuid.UUID(order["order_id"]))) == 0
@@ -230,7 +263,7 @@ def test_an_order_is_priced_by_the_server_and_carries_nothing_that_can_start_a_p
 
 def test_an_order_no_method_could_pay_is_refused_and_not_created(client, toss, student, db, monkeypatch):
     s = get_settings()
-    monkeypatch.setattr(s, "toss_foreign_billing_secret_key", None)  # the only USD merchant is gone
+    monkeypatch.setattr(s, "toss_foreign_checkout_secret_key", None)  # the only USD merchant is gone
     before = db.scalar(select(func.count()).select_from(Order))
     r = client.post(f"{API}/me/orders", json={"product_code": "BASIC"}, headers=student["h"])
     assert r.status_code == 503 and r.json()["detail"]["code"] == "PAYMENT_UNAVAILABLE"
@@ -239,11 +272,12 @@ def test_an_order_no_method_could_pay_is_refused_and_not_created(client, toss, s
 
 
 def test_options_name_each_method_and_why_it_is_unavailable(client, toss, student):
-    order = _order(client, student["h"])
+    order = _order(client, student["h"], kind="FOREIGN_CARD")
     body = client.get(f"{API}/me/payments/options", params={"order_id": order["order_id"]}, headers=student["h"]).json()
     by = {m["kind"]: m for m in body["methods"]}
-    assert by["FOREIGN_CARD"]["available"] is True
-    assert by["DOMESTIC_CARD"] == {"kind": "DOMESTIC_CARD", "available": False, "reason": "CURRENCY_MISMATCH", "currency": "KRW"}
+    assert by["FOREIGN_CARD"]["available"] is True and by["FOREIGN_CARD"]["rail"] == "CHECKOUT"
+    assert by["DOMESTIC_CARD"] == {"kind": "DOMESTIC_CARD", "available": False, "reason": "CURRENCY_MISMATCH", "currency": "KRW",
+                                   "rail": "BILLING_KEY"}
     # Easy pay settles won: it cannot pay a dollar order.
     assert by["TOSS_PAY"]["reason"] == "CURRENCY_MISMATCH" and by["NAVER_PAY"]["reason"] == "CURRENCY_MISMATCH"
     assert "_sk_" not in json.dumps(body) and "_ck_" not in json.dumps(body)
@@ -252,19 +286,19 @@ def test_options_name_each_method_and_why_it_is_unavailable(client, toss, studen
 # ============================================================================================ registration
 
 def test_registration_hands_the_browser_a_client_key_and_an_opaque_customer_key_only(client, toss, student, db):
-    r = client.post(f"{API}/me/payment-methods/registrations", json={"kind": "FOREIGN_CARD"}, headers=student["h"])
+    r = client.post(f"{API}/me/payment-methods/registrations", json={"kind": "DOMESTIC_CARD"}, headers=student["h"])
     assert r.status_code == 201, r.text
     body = r.json()
-    assert body["client_key"] == TK + "foreignstub" and body["method"] == "CARD"
+    assert body["client_key"] == TK + "domesticstub" and body["method"] == "CARD"
     assert body["success_url"].startswith("https://app.example.com/services/payment-methods/return?registration=")
     text = json.dumps(body)
-    assert SK not in text and "sec-foreign-stub" not in text
+    assert SK not in text and "sec-domestic-stub" not in text
     ck = body["customer_key"]
     uid = _uid(db, student["email"])
     assert 22 <= len(ck) <= 50 and student["email"] not in ck and str(uid) not in ck and uid.hex not in ck
     assert student["phone"] not in ck
     # Stable: the same student always registers under the same key.
-    again = client.post(f"{API}/me/payment-methods/registrations", json={"kind": "FOREIGN_CARD"}, headers=student["h"]).json()
+    again = client.post(f"{API}/me/payment-methods/registrations", json={"kind": "DOMESTIC_CARD"}, headers=student["h"]).json()
     assert again["customer_key"] == ck
     assert db.scalar(select(func.count()).select_from(PaymentCustomer).where(PaymentCustomer.user_id == uid)) == 1
 
@@ -275,7 +309,7 @@ def test_a_billing_key_is_sealed_at_rest_and_is_not_a_payment(client, toss, stud
     assert done.status_code == 200, done.text
     body = done.json()
     assert CREDENTIAL not in json.dumps(body) and "billing_key" not in json.dumps(body)
-    assert body["payment_method"]["kind"] == "FOREIGN_CARD" and body["payment_method"]["last4"] == "4241"
+    assert body["payment_method"]["kind"] == "DOMESTIC_CARD" and body["payment_method"]["last4"] == "4241"
     uid = _uid(db, student["email"])
     m = db.scalar(select(StudentPaymentMethod).where(StudentPaymentMethod.user_id == uid))
     assert m.reusable and m.billing_key_ciphertext and CREDENTIAL not in m.billing_key_ciphertext
@@ -294,7 +328,7 @@ def test_a_billing_key_is_sealed_at_rest_and_is_not_a_payment(client, toss, stud
 
 
 def test_a_return_with_someone_elses_customer_key_issues_nothing(client, toss, student):
-    start = client.post(f"{API}/me/payment-methods/registrations", json={"kind": "FOREIGN_CARD"}, headers=student["h"]).json()
+    start = client.post(f"{API}/me/payment-methods/registrations", json={"kind": "DOMESTIC_CARD"}, headers=student["h"]).json()
     r = client.post(f"{API}/me/payment-methods/registrations/{start['registration_id']}/complete",
                     json={"auth_key": "auth-x", "customer_key": "hgc_" + "x" * 40}, headers=student["h"])
     assert r.status_code == 409 and r.json()["detail"]["code"] == "KEY_ISSUE_FAILED"
@@ -305,7 +339,7 @@ def test_a_registration_belongs_to_one_student(client, toss, student):
     from tests.v22_helpers import register_student
 
     other = register_student(client)
-    start = client.post(f"{API}/me/payment-methods/registrations", json={"kind": "FOREIGN_CARD"}, headers=student["h"]).json()
+    start = client.post(f"{API}/me/payment-methods/registrations", json={"kind": "DOMESTIC_CARD"}, headers=student["h"]).json()
     r = client.post(f"{API}/me/payment-methods/registrations/{start['registration_id']}/complete",
                     json={"auth_key": "auth-x", "customer_key": start["customer_key"]}, headers=other["h"])
     assert r.status_code == 404 and toss.issues == []
@@ -336,7 +370,7 @@ def test_a_merchant_that_cannot_issue_a_key_makes_the_method_fail_and_nothing_el
 
 def test_the_student_closing_the_window_is_a_cancellation_not_an_error(client, toss, student, db):
     order = _order(client, student["h"])
-    start = client.post(f"{API}/me/payment-methods/registrations", json={"kind": "FOREIGN_CARD", "order_id": order["order_id"]},
+    start = client.post(f"{API}/me/payment-methods/registrations", json={"kind": "DOMESTIC_CARD", "order_id": order["order_id"]},
                         headers=student["h"]).json()
     assert db.get(Order, uuid.UUID(order["order_id"])).payment_state == "BILLING_AUTH_PENDING"
     r = client.post(f"{API}/me/payment-methods/registrations/{start['registration_id']}/fail",
@@ -379,12 +413,13 @@ def test_paying_charges_the_stored_amount_once_and_activates_once(client, toss, 
     assert body["receipt_url"] and CREDENTIAL not in r.text
     assert len(toss.charges) == 1
     c = toss.charges[0]
-    assert c["amount_minor"] == BASIC_MINOR and c["currency"] == "USD" and c["mid"] == "bill_talkoab1"
+    assert c["amount_minor"] == BASIC_MINOR and c["currency"] == "KRW" and c["mid"] == "bill_talko18s0"
     assert c["billing_key"] == f"{CREDENTIAL}1"
     assert c["idempotency_key"] == f"hg-charge-{order['order_id']}-1"
     assert c["provider_order_id"] == f"{uuid.UUID(order['order_id']).hex}-01"
     pay = db.scalar(select(Payment).where(Payment.order_id == uuid.UUID(order["order_id"])))
-    assert pay.status == "PAID" and pay.provider_mid == "bill_talkoab1" and pay.attempt == 1 and pay.provider_ref
+    assert pay.status == "PAID" and pay.provider_mid == "bill_talko18s0" and pay.attempt == 1 and pay.provider_ref
+    assert pay.rail == "BILLING_KEY" and pay.method_kind == "DOMESTIC_CARD"
     assert _engagements(db, uid) == 1
     # A second press, a reload, a retry: the same order, no second charge, no second entitlement.
     again = _pay(client, student["h"], order)
@@ -409,7 +444,7 @@ def test_the_student_must_confirm_the_one_time_payment_and_the_amount_they_saw(c
     assert r.status_code == 422 and r.json()["detail"]["code"] == "CONSENT_REQUIRED"
     r = _pay(client, student["h"], order, amount_minor=100)
     assert r.status_code == 409 and r.json()["detail"]["code"] == "AMOUNT_MISMATCH"
-    r = _pay(client, student["h"], order, currency="KRW")
+    r = _pay(client, student["h"], order, currency="USD")
     assert r.status_code == 409 and r.json()["detail"]["code"] == "AMOUNT_MISMATCH"
     assert toss.charges == []  # refused before the provider was asked
 
@@ -528,7 +563,7 @@ def test_a_provider_amount_that_is_not_the_orders_activates_nothing(client, toss
     toss.charge_amount = None
     r = _pay(client, student["h"], order)
     assert r.status_code == 409 and r.json()["detail"]["code"] == "PAYMENT_UNDER_REVIEW"
-    r = client.post(f"{API}/me/orders", headers=student["h"], json={"product_code": "BASIC", "currency": "USD"})
+    r = client.post(f"{API}/me/orders", headers=student["h"], json={"product_code": "BASIC", "currency": "KRW"})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "PAYMENT_UNDER_REVIEW"
     assert len(toss.charges) == 1
     row = db.get(Order, uuid.UUID(order["order_id"]))
@@ -540,13 +575,19 @@ def test_a_method_on_a_merchant_that_settles_another_currency_cannot_pay(client,
     _, done = _register(client, student["h"], kind="DOMESTIC_CARD")
     assert done.status_code == 200
     krw_method = done.json()["payment_method"]["id"]
-    order = _order(client, student["h"])
-    assert order["payment_state"] == "PAYMENT_METHOD_REQUIRED"  # a KRW method is not a way to pay a USD order
+    order = _order(client, student["h"], kind="FOREIGN_CARD")
+    assert order["payment_state"] == "CHECKOUT_READY"  # a KRW method is not a way to pay a USD order
     r = _pay(client, student["h"], order, payment_method_id=krw_method)
     assert r.status_code == 409 and r.json()["detail"]["code"] == "CURRENCY_MISMATCH"
     r = _pay(client, student["h"], order)
     assert r.status_code == 409 and r.json()["detail"]["code"] == "PAYMENT_METHOD_REQUIRED"
     assert toss.charges == []
+
+
+def test_an_international_card_is_never_registered_as_a_billing_key(client, toss, student):
+    r = client.post(f"{API}/me/payment-methods/registrations", json={"kind": "FOREIGN_CARD"}, headers=student["h"])
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "CHECKOUT_ONLY"
+    assert toss.issues == []
 
 
 # ============================================================================================ saved methods
@@ -585,20 +626,20 @@ def test_default_and_replacement(client, toss, student):
 
 def test_live_never_falls_back_to_test_and_live_keys_alone_do_not_charge(toss, monkeypatch):
     s = get_settings()
-    av = lambda **kw: billing_svc.availability("FOREIGN_CARD", **kw)  # noqa: E731
+    av = lambda **kw: billing_svc.availability("DOMESTIC_CARD", **kw)  # noqa: E731
     assert av().available and av().mode == "test"
     monkeypatch.setattr(s, "toss_env", "live")
     assert av().reason == "MODE_MISMATCH"                     # test keys under live: refused, not used
-    monkeypatch.setattr(s, "toss_foreign_billing_client_key", "live_" + "ck_stub")
-    monkeypatch.setattr(s, "toss_foreign_billing_secret_key", "live_" + "sk_stub")
+    monkeypatch.setattr(s, "toss_domestic_billing_client_key", "live_" + "ck_stub")
+    monkeypatch.setattr(s, "toss_domestic_billing_secret_key", "live_" + "sk_stub")
     assert av().reason == "LIVE_PAYMENT_DISABLED"             # live keys are not permission to charge
     monkeypatch.setattr(s, "live_payment_enabled", True)
     assert av().reason == "CAPABILITY_UNVERIFIED"             # …and neither is the switch, without evidence
-    monkeypatch.setattr(s, "toss_capability_foreign_card", "BLOCKED")
+    monkeypatch.setattr(s, "toss_capability_domestic_card", "BLOCKED")
     assert av().reason == "PROVIDER_CAPABILITY_BLOCKED"
-    monkeypatch.setattr(s, "toss_capability_foreign_card", "VERIFIED")
+    monkeypatch.setattr(s, "toss_capability_domestic_card", "VERIFIED")
     assert av().available and av().mode == "live"
-    assert av(currency="KRW").reason == "CURRENCY_MISMATCH"
+    assert av(currency="USD").reason == "CURRENCY_MISMATCH"
     monkeypatch.setattr(s, "toss_env", "test")
     assert av().reason == "MODE_MISMATCH"                     # live keys under test: a sandbox must not charge
 
@@ -609,13 +650,17 @@ def test_production_refuses_to_start_on_anything_but_the_contracted_live_merchan
     assert any("HG_TOSS_ENV must be live" in p for p in problems)
     assert any("not a live key" in p for p in problems)
     monkeypatch.setattr(s, "toss_env", "live")
-    for m in ("domestic", "foreign", "easypay"):
-        monkeypatch.setattr(s, f"toss_{m}_billing_client_key", "live_" + "ck_stub")
-        monkeypatch.setattr(s, f"toss_{m}_billing_secret_key", "live_" + "sk_stub")
-        monkeypatch.setattr(s, f"toss_{m}_billing_security_key", "sec-stub")
+    for m in ("toss_domestic_billing", "toss_foreign_checkout", "toss_easypay_billing"):
+        monkeypatch.setattr(s, f"{m}_client_key", "live_" + "ck_stub")
+        monkeypatch.setattr(s, f"{m}_secret_key", "live_" + "sk_stub")
+        monkeypatch.setattr(s, f"{m}_security_key", "sec-stub")
     assert billing_svc.production_violations(s) == []
-    monkeypatch.setattr(s, "toss_foreign_billing_mid", "bill_someoneelse")
+    monkeypatch.setattr(s, "toss_domestic_billing_mid", "bill_someoneelse")
     assert any("not the contracted live MID" in p for p in billing_svc.production_violations(s))
+    monkeypatch.setattr(s, "toss_domestic_billing_mid", "bill_talko18s0")
+    # The one-time window is its own merchant configuration, never a 자동결제 MID.
+    monkeypatch.setattr(s, "toss_foreign_checkout_mid", "bill_talkoab1".replace("oab1", "o18s0"))
+    assert any("HG_TOSS_FOREIGN_CHECKOUT_MID is a 자동결제" in p for p in billing_svc.production_violations(s))
 
 
 # ============================================================================================ refunds
@@ -694,7 +739,7 @@ def test_a_webhook_is_a_prompt_to_ask_toss_never_a_fact(client, toss, student, d
     assert _hook(client, forged).status_code == 200
     assert _engagements(db, uid) == 0  # the body said DONE; Toss did not, so nothing happened
     # Now Toss really has it. A (different) delivery makes the server look, and the lookup is what activates.
-    toss.payments[poid] = toss.charge_of(provider_order_id=poid, amount_minor=BASIC_MINOR, currency="USD")
+    toss.payments[poid] = toss.charge_of(provider_order_id=poid, amount_minor=BASIC_MINOR, currency="KRW")
     real = {**forged, "createdAt": "2026-11-18T10:00:05"}
     assert _hook(client, real).json() == {"ok": True, "duplicate": False}
     assert _engagements(db, uid) == 1
@@ -761,7 +806,8 @@ def test_objects_that_hold_a_credential_do_not_print_it():
     issued = billing_svc.IssuedKey(billing_key=f"{CREDENTIAL}9", mid="m", method="카드", last4="4242", brand="Visa", issuer_code=None,
                                    acquirer_code=None, card_type=None, owner_type=None, easy_pay_provider=None)
     assert CREDENTIAL not in repr(issued) and CREDENTIAL not in str(issued)
-    m = billing_svc.Merchant(key="foreign", mid="bill_x", client_key="test_ck_a", secret_key="test_sk_b", security_key="sec", currency="USD")
+    m = billing_svc.Merchant(key="foreign_checkout", mid="mid_x", client_key="test_ck_a", secret_key="test_sk_b", security_key="sec",
+                             currency="USD", rail="CHECKOUT")
     assert "test_sk_b" not in repr(m) and "sec" not in repr(m).replace("security", "")
 
 

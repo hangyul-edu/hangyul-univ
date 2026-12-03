@@ -27,7 +27,7 @@ type Tone = 'success' | 'warning' | 'info' | 'danger' | 'neutral';
 const stateOf = (o: Order): string => o.payment_state ?? o.status;
 const STATE_TONE: Record<string, Tone> = {
   PAID: 'success', PARTIALLY_REFUNDED: 'warning', REFUNDED: 'neutral', FAILED: 'danger', CANCELLED: 'neutral',
-  PENDING: 'warning', PAYMENT_METHOD_REQUIRED: 'warning', BILLING_AUTH_PENDING: 'warning', BILLING_KEY_READY: 'warning', CHARGING: 'info',
+  PENDING: 'warning', PAYMENT_METHOD_REQUIRED: 'warning', BILLING_AUTH_PENDING: 'warning', BILLING_KEY_READY: 'warning', CHECKOUT_READY: 'warning', CHECKOUT_PENDING: 'warning', CHARGING: 'info',
 };
 
 export default function Payments() {

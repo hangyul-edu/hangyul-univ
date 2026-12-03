@@ -3,7 +3,8 @@
     HG_ENV=development .venv/bin/python scripts/toss_capability_probe.py            # prints a redacted table
     … --json docs/payments/capability-<date>.json                                   # also writes the evidence
 
-For every merchant (domestic / foreign / easypay) this makes two calls with the merchant's own secret key:
+For every merchant (domestic / easypay / foreign_checkout) this makes up to two calls with the merchant's own secret key
+(the one-time foreign_checkout merchant gets only the first — it has no billing contract to probe):
 
   1. **authentication** — look up an order id that cannot exist. 404 NOT_FOUND_PAYMENT means the secret is
      accepted; 401 UNAUTHORIZED_KEY means it is not.
@@ -39,7 +40,7 @@ CONTRACT_OK = {"INVALID_AUTH_KEY", "NOT_FOUND_AUTH_KEY", "EXPIRED_AUTH_KEY", "IN
 
 
 def probe(m: billing.Merchant) -> dict:
-    row: dict = {"merchant": m.key, "mid": m.mid, "configured": m.configured, "contract_currency_setting": m.currency,
+    row: dict = {"merchant": m.key, "rail": m.rail, "mid": m.mid, "configured": m.configured, "contract_currency_setting": m.currency,
                  "key_mode": "live" if m.is_live_keyed else "test" if m.is_test_keyed else "unknown"}
     if not m.configured:
         return row
@@ -49,6 +50,10 @@ def probe(m: billing.Merchant) -> dict:
         row["auth"] = {"http_status": status, "code": code, "authenticated": status == 404}
     except ProviderError as exc:
         row["auth"] = {"http_status": None, "code": exc.code, "authenticated": False}
+        return row
+    if m.rail != billing.RAIL_BILLING_KEY:
+        # A one-time window merchant cannot be probed further without a real window payment: whether it takes an
+        # international card in USD is proven only by the controlled live transaction (docs/payments/BILLING.md).
         return row
     try:
         client.issue(auth_key="hg-capability-probe-not-a-real-auth-key", customer_key=billing.new_customer_key())

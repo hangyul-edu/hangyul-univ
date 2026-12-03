@@ -16,7 +16,7 @@ SERVER_DIR = Path(__file__).resolve().parents[2]
 SECRET_FIELDS: tuple[str, ...] = (
     "database_url", "redis_url", "jwt_secret", "file_url_secret", "stripe_secret_key",
     "toss_domestic_billing_secret_key", "toss_domestic_billing_security_key",
-    "toss_foreign_billing_secret_key", "toss_foreign_billing_security_key", "toss_easypay_billing_secret_key",
+    "toss_foreign_checkout_secret_key", "toss_foreign_checkout_security_key", "toss_easypay_billing_secret_key",
     "toss_easypay_billing_security_key", "payment_token_encryption_key",
     "sendgrid_api_key", "twilio_api_key_secret", "twilio_auth_token", "turnstile_secret_key",
     "mfa_encryption_key", "s3_access_key_id", "s3_secret_access_key", "alert_webhook_url",
@@ -93,48 +93,49 @@ class Settings(BaseSettings):
     push_provider: str = "none"  # none | expo
     stripe_secret_key: str | None = None
 
-    # ---------------------------------------------------------------- Toss Payments — billing key only
+    # ---------------------------------------------------------------- Toss Payments — two rails, one-time only
     #
-    # Owner decision (final product pass): every real purchase is taken on the **billing-key rail**.
+    # The products are one-time purchases. There is no schedule, no renewal and no subscription state.
     #
-    #     register a payment method → Toss issues a billing key → the server charges that key ONCE
-    #     for the order amount → the order is PAID → the entitlement switches on.
+    #   BILLING_KEY (Korean card, Toss Pay, Naver Pay — KRW): register a payment method → Toss issues a billing
+    #       key → the server charges that key ONCE for the order amount → PAID → entitlement.
+    #   CHECKOUT (international card — USD; owner decision 2026-12, because Toss's 자동결제 takes domestic cards
+    #       only): Toss's hosted one-time window, international cards only → the server confirms ONCE
+    #       (`POST /v1/payments/confirm`) for the order amount → PAID → entitlement.
     #
-    # The products stay one-time purchases. There is no schedule, no renewal and no subscription state; the
-    # billing key is a payment-method token and nothing more. There is deliberately **no ordinary-payment
-    # rail** left in this server: no `/v1/payments/confirm`, no 결제창 `requestPayment`, no raw-card key-in.
+    # There is no raw-card key-in, and a method is never moved from one rail to the other.
     #
-    # Three owner-provided 자동결제 merchant configurations, one per kind of payment method:
-    #
-    #   domestic   bill_talko18s0   domestic card registration + billing charge
-    #   foreign    bill_talkoab1    international card registration + billing charge
-    #   easypay    bill_talkspm0    Toss Pay / Naver Pay registration + billing charge
+    #   domestic          bill_talko18s0   domestic card registration + billing charge        (자동결제)
+    #   easypay           bill_talkspm0    Toss Pay / Naver Pay registration + billing charge  (자동결제)
+    #   foreign_checkout  owner-supplied   international-card one-time window + confirm        (결제창, API 개별 연동 ck/sk keys)
     #
     # Secret and security keys never leave the server. A client key is handed to the browser only by the
-    # registration endpoint, for the one merchant the student is registering with.
+    # registration / checkout endpoints, for the one merchant the student is paying with.
     toss_env: str = "test"  # test | live — never inferred, never silently downgraded
     toss_api_base: str = "https://api.tosspayments.com"
     toss_domestic_billing_mid: str | None = None
     toss_domestic_billing_client_key: str | None = None
     toss_domestic_billing_secret_key: str | None = None
     toss_domestic_billing_security_key: str | None = None
-    toss_foreign_billing_mid: str | None = None
-    toss_foreign_billing_client_key: str | None = None
-    toss_foreign_billing_secret_key: str | None = None
-    toss_foreign_billing_security_key: str | None = None
     toss_easypay_billing_mid: str | None = None
     toss_easypay_billing_client_key: str | None = None
     toss_easypay_billing_secret_key: str | None = None
     toss_easypay_billing_security_key: str | None = None
+    #: The international-card one-time (결제창) merchant. A separate merchant configuration from every 자동결제 MID:
+    #: Toss's billing product does not take foreign cards. Its MID must settle USD (a multi-currency contract).
+    toss_foreign_checkout_mid: str | None = None
+    toss_foreign_checkout_client_key: str | None = None
+    toss_foreign_checkout_secret_key: str | None = None
+    toss_foreign_checkout_security_key: str | None = None
     #: The one currency each MID settles ("하나의 MID는 하나의 통화만 가질 수 있어요"). An order is only ever
     #: charged on a merchant whose currency is the order's own; there is no conversion and no fallback.
     #: These are contract facts — set them to what the merchant contract actually says.
     toss_domestic_billing_currency: str = "KRW"
-    toss_foreign_billing_currency: str = "USD"
+    toss_foreign_checkout_currency: str = "USD"
     toss_easypay_billing_currency: str = "KRW"
     #: Capability of each payment-method kind on its live merchant: UNVERIFIED | VERIFIED | BLOCKED.
     #: VERIFIED is set by a person only after a real provider response has confirmed the whole path
-    #: (registration → billing key → charge) on that MID; `server/scripts/toss_capability_probe.py` and
+    #: (registration → billing key → charge, or for an international card: window → confirm) on that MID; `server/scripts/toss_capability_probe.py` and
     #: docs/payments/BILLING.md describe the evidence. A live method that is not VERIFIED is never offered.
     toss_capability_domestic_card: str = "UNVERIFIED"
     toss_capability_foreign_card: str = "UNVERIFIED"
@@ -335,11 +336,10 @@ class Settings(BaseSettings):
 
     @property
     def toss_billing_configured(self) -> bool:
-        """At least one billing merchant has its MID, client key and secret key."""
+        """At least one Toss merchant (either rail) has its MID, client key and secret key."""
         return any(
-            getattr(self, f"toss_{m}_billing_mid") and getattr(self, f"toss_{m}_billing_client_key")
-            and getattr(self, f"toss_{m}_billing_secret_key")
-            for m in ("domestic", "foreign", "easypay")
+            getattr(self, f"{m}_mid") and getattr(self, f"{m}_client_key") and getattr(self, f"{m}_secret_key")
+            for m in ("toss_domestic_billing", "toss_easypay_billing", "toss_foreign_checkout")
         )
 
 
