@@ -16,6 +16,7 @@ SERVER_DIR = Path(__file__).resolve().parents[2]
 SECRET_FIELDS: tuple[str, ...] = (
     "database_url", "redis_url", "jwt_secret", "file_url_secret", "stripe_secret_key",
     "toss_domestic_billing_secret_key", "toss_domestic_billing_security_key",
+    "toss_foreign_billing_secret_key", "toss_foreign_billing_security_key",
     "toss_foreign_checkout_secret_key", "toss_foreign_checkout_security_key", "toss_easypay_billing_secret_key",
     "toss_easypay_billing_security_key", "payment_token_encryption_key",
     "sendgrid_api_key", "twilio_api_key_secret", "twilio_auth_token", "turnstile_secret_key",
@@ -97,16 +98,20 @@ class Settings(BaseSettings):
     #
     # The products are one-time purchases. There is no schedule, no renewal and no subscription state.
     #
-    #   BILLING_KEY (Korean card, Toss Pay, Naver Pay — KRW): register a payment method → Toss issues a billing
-    #       key → the server charges that key ONCE for the order amount → PAID → entitlement.
-    #   CHECKOUT (international card — USD; owner decision 2026-12, because Toss's 자동결제 takes domestic cards
-    #       only): Toss's hosted one-time window, international cards only → the server confirms ONCE
-    #       (`POST /v1/payments/confirm`) for the order amount → PAID → entitlement.
+    #   BILLING_KEY (Korean card, Toss Pay, Naver Pay — KRW; international card — USD): register a payment method →
+    #       Toss issues a billing key → the server charges that key ONCE for the order amount → PAID → entitlement.
+    #       Korean methods register in Toss's hosted window. An international card (owner decision 2026-12-04) has no
+    #       hosted registration window: Hangyul's own card form posts the card to this server, which relays it once to
+    #       `POST /v1/billing/authorizations/card` and keeps only the sealed billing key and the last four digits.
+    #   CHECKOUT (international card, only while no foreign billing merchant is configured): Toss's hosted one-time
+    #       window → the server confirms ONCE (`POST /v1/payments/confirm`).
     #
-    # There is no raw-card key-in, and a method is never moved from one rail to the other.
+    # Which rail an international card uses is a deployment fact (is HG_TOSS_FOREIGN_BILLING_* set?), never a
+    # run-time fallback from one to the other.
     #
     #   domestic          bill_talko18s0   domestic card registration + billing charge        (자동결제)
     #   easypay           bill_talkspm0    Toss Pay / Naver Pay registration + billing charge  (자동결제)
+    #   foreign           bill_talkoab1    international card: card form → billing key + charge (자동결제, API 방식)
     #   foreign_checkout  owner-supplied   international-card one-time window + confirm        (결제창, API 개별 연동 ck/sk keys)
     #
     # Secret and security keys never leave the server. A client key is handed to the browser only by the
@@ -121,6 +126,13 @@ class Settings(BaseSettings):
     toss_easypay_billing_client_key: str | None = None
     toss_easypay_billing_secret_key: str | None = None
     toss_easypay_billing_security_key: str | None = None
+    #: The international-card 자동결제 merchant (billing key issued from card data, `POST /v1/billing/authorizations/card`).
+    #: Server-to-server only, so the client key is optional. When MID or secret key is set, international cards are
+    #: registered and charged on the billing-key rail and the one-time window below is not offered.
+    toss_foreign_billing_mid: str | None = None
+    toss_foreign_billing_client_key: str | None = None
+    toss_foreign_billing_secret_key: str | None = None
+    toss_foreign_billing_security_key: str | None = None
     #: The international-card one-time (결제창) merchant. A separate merchant configuration from every 자동결제 MID:
     #: Toss's billing product does not take foreign cards. Its MID must settle USD (a multi-currency contract).
     toss_foreign_checkout_mid: str | None = None
@@ -131,6 +143,7 @@ class Settings(BaseSettings):
     #: charged on a merchant whose currency is the order's own; there is no conversion and no fallback.
     #: These are contract facts — set them to what the merchant contract actually says.
     toss_domestic_billing_currency: str = "KRW"
+    toss_foreign_billing_currency: str = "USD"
     toss_foreign_checkout_currency: str = "USD"
     toss_easypay_billing_currency: str = "KRW"
     #: Capability of each payment-method kind on its live merchant: UNVERIFIED | VERIFIED | BLOCKED.
@@ -336,8 +349,9 @@ class Settings(BaseSettings):
 
     @property
     def toss_billing_configured(self) -> bool:
-        """At least one Toss merchant (either rail) has its MID, client key and secret key."""
-        return any(
+        """At least one Toss merchant (either rail) has its MID, client key and secret key (the card-API foreign
+        billing merchant needs no client key: nothing of it reaches a browser)."""
+        return bool(self.toss_foreign_billing_mid and self.toss_foreign_billing_secret_key) or any(
             getattr(self, f"{m}_mid") and getattr(self, f"{m}_client_key") and getattr(self, f"{m}_secret_key")
             for m in ("toss_domestic_billing", "toss_easypay_billing", "toss_foreign_checkout")
         )

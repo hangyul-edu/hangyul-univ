@@ -3,18 +3,19 @@
 Hangyul's products are one-time purchases. Nothing in this module, or anywhere else in the server,
 schedules, renews or repeats a charge. Which rail a purchase uses is fixed by the kind of payment method:
 
-    BILLING_KEY  (Korean card, Toss Pay, Naver Pay — KRW list)
+    BILLING_KEY  (Korean card, Toss Pay, Naver Pay — KRW list; international card — USD list)
         payment-method registration → billing key → ONE server-side charge → PAID → entitlement
 
-    CHECKOUT     (international card — USD list)
+    CHECKOUT     (international card, only on a deployment without a foreign billing merchant — USD list)
         Toss-hosted one-time payment window, international cards only → return URL
         → ONE server-side confirm (``POST /v1/payments/confirm``) → PAID → entitlement
 
-Why two (owner decision, 2026-12): Toss's automatic-payment product does not take foreign cards —
-"현재 자동결제 결제수단은 국내에서 발급한 카드만 지원합니다. 해외카드, 해외결제는 지원하지 않습니다." — so an
-international card is paid through the hosted one-time window instead, on its own merchant configuration.
-There is still no raw-card key-in anywhere, and a method whose merchant cannot do its rail is
-*unavailable*, never rerouted to the other one.
+How an international card is registered (owner decision, 2026-12-04): the foreign-card 자동결제 merchant
+(``bill_talkoab1``, ``HG_TOSS_FOREIGN_BILLING_*``) has no hosted registration window. Hangyul renders its own card
+form; the browser posts the card to this server once, over TLS, and the server relays it to
+``POST /v1/billing/authorizations/card``. The card is never stored or logged — only the sealed billing key, the
+network and the last four digits survive the request. When that merchant is not configured, an international card
+falls to the one-time window instead; which one is a deployment fact, never a run-time fallback.
 
 ## What this module is
 
@@ -31,8 +32,9 @@ There is still no raw-card key-in anywhere, and a method whose merchant cannot d
 
 1. **Secrets never leave the server**, and are never logged: ``Authorization`` is built per request
    and no exception message carries a request body, an ``authKey`` or a billing key.
-2. **Card data never reaches Hangyul.** Registration happens in Toss's hosted window; what comes back
-   is Toss's own masked echo, of which only the brand, issuer and last four digits are kept.
+2. **Card data is never kept.** Korean methods register in Toss's hosted window. An international card passes
+   through ``BillingClient.issue_with_card`` once (``CardInput`` hides itself from ``repr``; the request body is
+   cleared after the call) and only Toss's masked echo — brand, issuer, last four digits — is kept.
 3. **The amount is the server's.** ``charge`` and ``confirm`` take the order's stored minor units.
 4. **A billing key is not a payment, and neither is a return from the window.** Issuing a key, or a
    browser arriving at the success URL, changes nothing about any order; only Toss reporting DONE for
@@ -65,27 +67,26 @@ METHOD_KINDS = (DOMESTIC_CARD, FOREIGN_CARD, TOSS_PAY, NAVER_PAY)
 #: The two rails. A kind belongs to exactly one, and is never moved to the other at run time.
 RAIL_BILLING_KEY = "BILLING_KEY"
 RAIL_CHECKOUT = "CHECKOUT"
-BILLING_KINDS = (DOMESTIC_CARD, TOSS_PAY, NAVER_PAY)
-CHECKOUT_KINDS = (FOREIGN_CARD,)
 
+#: How a billing-key method is registered: in Toss's hosted window (``requestBillingAuth`` → ``authKey``), or from card
+#: data typed into Hangyul's own form and relayed by the server (``POST /v1/billing/authorizations/card``).
+REG_HOSTED = "HOSTED"
+REG_CARD_FORM = "CARD_FORM"
 
-def rail_of(kind: str) -> str:
-    return RAIL_CHECKOUT if kind in CHECKOUT_KINDS else RAIL_BILLING_KEY
-
-
-#: kind → (merchant, capability setting)
+#: kind → (merchant, capability setting). FOREIGN_CARD's merchant is decided by ``foreign_merchant_key``.
 _KIND_MERCHANT = {
     DOMESTIC_CARD: ("domestic", "toss_capability_domestic_card"),
-    FOREIGN_CARD: ("foreign_checkout", "toss_capability_foreign_card"),
+    FOREIGN_CARD: ("foreign", "toss_capability_foreign_card"),
     TOSS_PAY: ("easypay", "toss_capability_toss_pay"),
     NAVER_PAY: ("easypay", "toss_capability_naver_pay"),
 }
 
-#: merchant → (settings prefix, environment prefix, rail)
+#: merchant → (settings prefix, environment prefix, rail, registration)
 _MERCHANT_SETTINGS = {
-    "domestic": ("toss_domestic_billing", "HG_TOSS_DOMESTIC_BILLING", RAIL_BILLING_KEY),
-    "easypay": ("toss_easypay_billing", "HG_TOSS_EASYPAY_BILLING", RAIL_BILLING_KEY),
-    "foreign_checkout": ("toss_foreign_checkout", "HG_TOSS_FOREIGN_CHECKOUT", RAIL_CHECKOUT),
+    "domestic": ("toss_domestic_billing", "HG_TOSS_DOMESTIC_BILLING", RAIL_BILLING_KEY, REG_HOSTED),
+    "easypay": ("toss_easypay_billing", "HG_TOSS_EASYPAY_BILLING", RAIL_BILLING_KEY, REG_HOSTED),
+    "foreign": ("toss_foreign_billing", "HG_TOSS_FOREIGN_BILLING", RAIL_BILLING_KEY, REG_CARD_FORM),
+    "foreign_checkout": ("toss_foreign_checkout", "HG_TOSS_FOREIGN_CHECKOUT", RAIL_CHECKOUT, None),
 }
 MERCHANT_KEYS = tuple(_MERCHANT_SETTINGS)
 
@@ -93,7 +94,40 @@ MERCHANT_KEYS = tuple(_MERCHANT_SETTINGS)
 #: deployment pointed at somebody else's merchant, and the release gate refuses it. The international one-time
 #: (결제창) MID has not been given to the codebase: it is whatever HG_TOSS_FOREIGN_CHECKOUT_MID says, and the
 #: release gate holds it to the MID recorded with its live evidence in docs/payments/live-capabilities.json.
-EXPECTED_LIVE_MIDS = {"domestic": "bill_talko18s0", "easypay": "bill_talkspm0"}
+EXPECTED_LIVE_MIDS = {"domestic": "bill_talko18s0", "easypay": "bill_talkspm0", "foreign": "bill_talkoab1"}
+
+
+def foreign_merchant_key(s: Settings | None = None) -> str:
+    """Which merchant takes international cards on this deployment.
+
+    The foreign-card 자동결제 merchant as soon as any of its MID or secret key is set (a half-configured one is then
+    *unavailable* — never silently replaced by the window); the one-time window merchant otherwise.
+    """
+    s = s or get_settings()
+    return "foreign" if (s.toss_foreign_billing_mid or s.toss_foreign_billing_secret_key) else "foreign_checkout"
+
+
+def _merchant_key_for_kind(kind: str, s: Settings | None = None) -> str:
+    if kind not in _KIND_MERCHANT:
+        raise ValueError(f"unknown payment method kind: {kind}")
+    return foreign_merchant_key(s) if kind == FOREIGN_CARD else _KIND_MERCHANT[kind][0]
+
+
+def rail_of(kind: str, s: Settings | None = None) -> str:
+    return _MERCHANT_SETTINGS[_merchant_key_for_kind(kind, s)][2]
+
+
+def registration_of(kind: str, s: Settings | None = None) -> str | None:
+    """``HOSTED`` / ``CARD_FORM`` for a billing-key kind; ``None`` for a kind paid in the one-time window."""
+    return _MERCHANT_SETTINGS[_merchant_key_for_kind(kind, s)][3]
+
+
+def billing_kinds(s: Settings | None = None) -> tuple[str, ...]:
+    return tuple(k for k in METHOD_KINDS if rail_of(k, s) == RAIL_BILLING_KEY)
+
+
+def checkout_kinds(s: Settings | None = None) -> tuple[str, ...]:
+    return tuple(k for k in METHOD_KINDS if rail_of(k, s) == RAIL_CHECKOUT)
 
 #: The order's payment state machine. ``Order.status`` stays the coarse commercial fact.
 PAYMENT_STATES = (
@@ -159,7 +193,7 @@ def checkout_request(kind: str, *, locale: str | None) -> dict:
     (docs.tosspayments.com/sdk/v2/js/payment, read 2026-12-03). The domestic card list and every easy pay are
     therefore never offered in this window: a Korean card is paid on the billing-key rail at the won price.
     """
-    if kind not in CHECKOUT_KINDS:
+    if rail_of(kind) != RAIL_CHECKOUT:
         raise ValueError(f"{kind} is not paid in the one-time window")
     return {"method": "CARD", "card": {"useInternationalCardOnly": True, "flowMode": "DEFAULT", "useEscrow": False,
                                        "useCardPoint": False, "language": checkout_language(locale)}}
@@ -172,21 +206,28 @@ _CAPABILITY_VALUES = ("UNVERIFIED", "VERIFIED", "BLOCKED")
 class Merchant:
     """One owner-provided merchant configuration. ``repr`` never shows a key."""
 
-    key: str                 # domestic | easypay | foreign_checkout
+    key: str                 # domestic | easypay | foreign | foreign_checkout
     mid: str | None
     client_key: str | None
     secret_key: str | None
     security_key: str | None
     currency: str
     rail: str = RAIL_BILLING_KEY
+    #: HOSTED (Toss's registration window) | CARD_FORM (Hangyul's card form → server) | None (one-time window)
+    registration: str | None = REG_HOSTED
 
     @property
     def env_name(self) -> str:
         return _MERCHANT_SETTINGS[self.key][1]
 
     @property
+    def needs_client_key(self) -> bool:
+        """A card-form merchant is called server-to-server only: no browser ever needs its client key."""
+        return self.registration != REG_CARD_FORM
+
+    @property
     def configured(self) -> bool:
-        return bool(self.mid and self.client_key and self.secret_key)
+        return bool(self.mid and self.secret_key and (self.client_key or not self.needs_client_key))
 
     @property
     def is_test_keyed(self) -> bool:
@@ -194,7 +235,8 @@ class Merchant:
 
     @property
     def is_live_keyed(self) -> bool:
-        return (self.secret_key or "").startswith("live_") and (self.client_key or "").startswith("live_")
+        client_ok = (self.client_key or "").startswith("live_") or (not self.needs_client_key and not self.client_key)
+        return (self.secret_key or "").startswith("live_") and client_ok
 
     def __repr__(self) -> str:  # noqa: D105
         return (f"Merchant(key={self.key!r}, rail={self.rail!r}, mid={self.mid!r}, currency={self.currency!r}, "
@@ -205,7 +247,7 @@ class Merchant:
 
 def merchant(key: str, s: Settings | None = None) -> Merchant:
     s = s or get_settings()
-    prefix, _env, rail = _MERCHANT_SETTINGS[key]
+    prefix, _env, rail, registration = _MERCHANT_SETTINGS[key]
     return Merchant(
         key=key,
         mid=getattr(s, f"{prefix}_mid"),
@@ -214,6 +256,7 @@ def merchant(key: str, s: Settings | None = None) -> Merchant:
         security_key=getattr(s, f"{prefix}_security_key"),
         currency=(getattr(s, f"{prefix}_currency") or "").upper(),
         rail=rail,
+        registration=registration,
     )
 
 
@@ -222,9 +265,7 @@ def merchants(s: Settings | None = None) -> list[Merchant]:
 
 
 def merchant_for_kind(kind: str, s: Settings | None = None) -> Merchant:
-    if kind not in _KIND_MERCHANT:
-        raise ValueError(f"unknown payment method kind: {kind}")
-    return merchant(_KIND_MERCHANT[kind][0], s)
+    return merchant(_merchant_key_for_kind(kind, s), s)
 
 
 def merchant_by_mid(mid: str | None, s: Settings | None = None) -> Merchant | None:
@@ -283,7 +324,7 @@ def availability(kind: str, *, currency: str | None = None, s: Settings | None =
     cap = capability(kind, s)
     if cap == "BLOCKED":
         return no("PROVIDER_CAPABILITY_BLOCKED")
-    if kind not in _BILLING_AUTH and kind not in CHECKOUT_KINDS:
+    if m.rail == RAIL_BILLING_KEY and m.registration == REG_HOSTED and kind not in _BILLING_AUTH:
         return no("PROVIDER_SPEC_REQUIRED")
     if mode == "live" and cap != "VERIFIED":
         return no("CAPABILITY_UNVERIFIED")
@@ -307,7 +348,8 @@ def production_violations(s: Settings) -> list[str]:
     for m in configured:
         name = m.env_name
         if not m.configured:
-            out.append(f"{name}_MID, _CLIENT_KEY and _SECRET_KEY must be set together.")
+            out.append(f"{name}_MID, _CLIENT_KEY and _SECRET_KEY must be set together." if m.needs_client_key
+                       else f"{name}_MID and _SECRET_KEY must be set together.")
             continue
         if m.is_test_keyed or not m.is_live_keyed:
             out.append(f"{name} uses a key that is not a live key.")
@@ -398,6 +440,37 @@ class IssuedKey:
         return f"IssuedKey(mid={self.mid!r}, method={self.method!r}, last4={self.last4!r}, billing_key=<redacted>)"
 
     __str__ = __repr__
+
+
+@dataclass(frozen=True)
+class CardInput:
+    """An international card typed into Hangyul's form, alive for exactly one request.
+
+    ``repr`` / ``str`` are overridden because a default dataclass repr is how a card number ends up in a traceback,
+    a log line and then a log aggregator. Nothing in the server stores, logs or returns this object.
+    """
+
+    number: str            # digits only
+    expiry_month: str      # MM
+    expiry_year: str       # YY
+    identity: str | None   # YYMMDD date of birth (Toss ``customerIdentityNumber``), when given
+    password2: str | None  # first two digits of the card PIN (Korean-issued cards only), when given
+
+    def __repr__(self) -> str:  # noqa: D105
+        return f"CardInput(number=<redacted {len(self.number)} digits>, exp=**/**, identity=<redacted>)"
+
+    __str__ = __repr__
+
+
+def luhn_ok(number: str) -> bool:
+    total, alt = 0, False
+    for ch in reversed(number):
+        d = ord(ch) - 48
+        if alt:
+            d = d * 2 - 9 if d > 4 else d * 2
+        total += d
+        alt = not alt
+    return total % 10 == 0
 
 
 @dataclass(frozen=True)
@@ -506,6 +579,10 @@ class BillingClient:
         body = self._ok(self._request("POST", "/v1/billing/authorizations/issue",
                                       json={"authKey": auth_key, "customerKey": customer_key},
                                       timeout=APPROVAL_TIMEOUT), "The payment method could not be registered.")
+        return self._issued(body, customer_key)
+
+    @staticmethod
+    def _issued(body: dict, customer_key: str) -> IssuedKey:
         key = body.get("billingKey")
         if not key:
             raise ProviderError("NO_BILLING_KEY", "The provider did not return a payment-method credential.")
@@ -521,6 +598,36 @@ class BillingClient:
             card_type=card.get("cardType"), owner_type=card.get("ownerType"),
             easy_pay_provider=easy.get("provider"),
         )
+
+    # -- 1b · billing key from card data (international card form) ----------------------------
+    def issue_with_card(self, *, card: CardInput, customer_key: str, customer_email: str | None = None,
+                        customer_name: str | None = None) -> IssuedKey:
+        """``POST /v1/billing/authorizations/card`` — exchange card data for a billing key, once.
+
+        Only a ``CARD_FORM`` merchant may make this call. The body holds the card for the duration of the request
+        and is cleared afterwards; neither it nor the card appears in any exception raised from here.
+        """
+        if self.merchant.registration != REG_CARD_FORM:
+            raise ProviderError("NOT_SUPPORTED_METHOD", "This merchant does not register cards from card data.")
+        body: dict = {
+            "customerKey": customer_key,
+            "cardNumber": card.number,
+            "cardExpirationYear": card.expiry_year,
+            "cardExpirationMonth": card.expiry_month,
+        }
+        if card.identity:
+            body["customerIdentityNumber"] = card.identity
+        if card.password2:
+            body["cardPassword"] = card.password2
+        if customer_email:
+            body["customerEmail"] = customer_email[:100]
+        if customer_name:
+            body["customerName"] = customer_name[:100]
+        try:
+            r = self._request("POST", "/v1/billing/authorizations/card", json=body, timeout=APPROVAL_TIMEOUT)
+        finally:
+            body.clear()  # the request dict held the card; it does not outlive the call
+        return self._issued(self._ok(r, "The card could not be registered."), customer_key)
 
     # -- 2 · one charge ------------------------------------------------------------------------
     def charge(self, *, billing_key: str, customer_key: str, provider_order_id: str, amount_minor: int,
@@ -701,6 +808,23 @@ FAILURE_CATEGORIES = {
 
 def failure_category(code: str | None) -> str:
     return FAILURE_CATEGORIES.get(code or "", "PAYMENT_FAILED")
+
+
+#: Card-form registration refusals that point at one field the student can correct.
+_CARD_FORM_CATEGORIES = {
+    "INVALID_CARD_NUMBER": "CARD_NUMBER_INVALID",
+    "INVALID_CARD_EXPIRATION": "CARD_EXPIRY_INVALID",
+    "INVALID_CARD_IDENTITY": "CARD_IDENTITY_INVALID", "INVALID_BIRTH_DAY_FORMAT": "CARD_IDENTITY_INVALID",
+    "INVALID_CARD_PASSWORD": "CARD_PASSWORD_INVALID",
+}
+
+
+def card_form_failure_category(code: str | None) -> str:
+    """What the card form tells the student. A field to fix where Toss names one; the shared categories otherwise."""
+    if code in _CARD_FORM_CATEGORIES:
+        return _CARD_FORM_CATEGORIES[code]
+    category = failure_category(code)
+    return "KEY_ISSUE_FAILED" if category == "PAYMENT_FAILED" else category
 
 
 #: The one-time window's failures, collapsed into the five things a customer can be told: they cancelled, the

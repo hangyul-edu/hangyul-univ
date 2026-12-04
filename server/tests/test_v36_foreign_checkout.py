@@ -358,13 +358,20 @@ def test_the_foreign_rail_is_not_offered_live_until_verified(toss, monkeypatch):
     assert av().available and billing_svc.availability("DOMESTIC_CARD").reason in ("ENCRYPTION_NOT_CONFIGURED", "MODE_MISMATCH")
 
 
-def test_the_release_gate_holds_the_foreign_record_to_the_configured_one_time_mid(toss, monkeypatch):
+def test_the_release_gate_holds_the_foreign_record_to_the_configured_one_time_mid(toss, monkeypatch, tmp_path):
     import sys
     from pathlib import Path
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
     import payment_release_gate as gate
 
+    # The committed record is for the card-form billing merchant (bill_talkoab1); a window deployment keeps its own.
+    records = json.loads(gate.EVIDENCE.read_text())
+    records["methods"]["FOREIGN_CARD"] = {"rail": "CHECKOUT", "mid": None, "currency": "USD", "charge_verified_on": None,
+                                          "charge_order_ref": None, "entitlement_verified_on": None, "refund_verified_on": None}
+    evidence = tmp_path / "live-capabilities.json"
+    evidence.write_text(json.dumps(records))
+    monkeypatch.setattr(gate, "EVIDENCE", evidence)
     s = get_settings()
     problems = gate.evidence_problems(["FOREIGN_CARD"], billing_svc, s)
     assert any("FOREIGN_CARD: the capability record is not for the configured MID" in p for p in problems)

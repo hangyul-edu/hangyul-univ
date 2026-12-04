@@ -7,14 +7,15 @@
  * international method the dollar price. Both are fixed prices the server holds; choosing a method changes the figure
  * in view, on the button and in the consent sentence together, before anything can be charged.
  *
- * **An international card is paid once, never saved.** Toss's automatic-payment product takes Korean cards only, so the
- * card abroad pays the dollar price in the provider's one-time window ("Pay with an international card"): the press is
- * the consent, the window authenticates the card, and the server confirms that one payment after the return
- * (`pages/CheckoutReturn.tsx`). There is no "add card" step for it and nothing is kept for next time.
+ * **An international card is added with Hangyul's own card form** when the server says its registration is
+ * `CARD_FORM` (the provider's international-card automatic payment has no hosted window): the card is sent once to the
+ * server, saved as a method, and then paid like any other — at the dollar price, once, when the student confirms.
+ * On a deployment without that merchant the server says the card's rail is `CHECKOUT` instead, and it pays once in the
+ * provider's one-time window ("Pay with an international card", `pages/CheckoutReturn.tsx`), never saved.
  *
- * The student never types a card here. Adding a method leaves for the payment provider's own secure page
- * and comes back; the method is then saved, and the student confirms the one-time amount on the return
- * screen (`pages/PaymentReturn.tsx`), which renders this same component for the same order.
+ * Korean methods are added on the payment provider's own secure page and come back; the method is then saved, and the
+ * student confirms the one-time amount on the return screen (`pages/PaymentReturn.tsx`), which renders this same
+ * component for the same order.
  *
  * What this component may and may not do:
  *
@@ -37,6 +38,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 
 import { failureCode, failureKey, KIND_LABEL, openOneTimeCheckout, openPaymentMethodRegistration, railOf } from '../lib/billing';
 import { useT } from '../lib/i18n';
+import { ForeignCardForm } from './ForeignCardForm';
 import '../styles/payments.css';
 
 const MARKETING_URL = (import.meta.env.VITE_MARKETING_URL as string | undefined) ?? (import.meta.env.DEV ? 'http://localhost:3100' : '');
@@ -89,6 +91,8 @@ export function PaymentCheckout({ serviceName, amountMinor, currency, prices, on
   const [newKind, setNewKind] = useState<PaymentMethodKind | null>(null);
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState<'pay' | 'add' | 'confirming' | null>(null);
+  /** The order an international card is being typed in for (the card form is open). */
+  const [cardFor, setCardFor] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const polling = useRef(false);
 
@@ -112,6 +116,8 @@ export function PaymentCheckout({ serviceName, amountMinor, currency, prices, on
   const chosen = pickedKind || (adding && saved.length === 0) ? null : saved.find((m) => m.id === methodId) ?? saved.find((m) => m.is_default) ?? saved[0] ?? null;
   // An international card is never saved: it pays once, in the provider's one-time window, at the dollar price.
   const oneTime = !!pickedKind && railOf(pickedKind, options.data?.methods.find((m) => m.kind === pickedKind)?.rail) === 'CHECKOUT';
+  // The provider has no hosted registration window for this kind: the card is typed into Hangyul's form.
+  const cardForm = !!pickedKind && !oneTime && options.data?.methods.find((m) => m.kind === pickedKind)?.registration === 'CARD_FORM';
 
   const railCurrency = pickedKind ? currencyOf(pickedKind) : chosen ? chosen.currency ?? currencyOf(chosen.kind) : null;
   const cur = open ? (isPlanCurrency(railCurrency) ? railCurrency : currency) : (order?.currency ?? currency);
@@ -196,6 +202,7 @@ export function PaymentCheckout({ serviceName, amountMinor, currency, prices, on
     try {
       const o = await ensureOrder({ payment_method_kind: kind, currency: cur });
       if (!asShown(o)) { setOrder(null); setError(t(failureKey('AMOUNT_MISMATCH'))); setBusy(null); return; }
+      if (cardForm) { setCardFor(o.order_id); setBusy(null); return; } // the card is typed here, not on a provider page
       const reg = await api.me.startPaymentMethod(kind, o.order_id);
       qc.removeQueries({ queryKey: ['payment-options'] });
       await openPaymentMethodRegistration(reg); // the browser leaves for the provider's secure page
@@ -203,6 +210,15 @@ export function PaymentCheckout({ serviceName, amountMinor, currency, prices, on
       fail(e);
       setBusy(null);
     }
+  };
+
+  /** The card form saved the card (nothing charged): it becomes the chosen method, and the student confirms the amount. */
+  const cardSaved = async (m: StudentPaymentMethod | null) => {
+    setCardFor(null);
+    setAdding(false);
+    setNewKind(null);
+    if (m) setMethodId(m.id);
+    await options.refetch();
   };
 
   /** International card: confirm the one-time amount here, then leave for the provider's window. Nothing is charged until
@@ -276,7 +292,7 @@ export function PaymentCheckout({ serviceName, amountMinor, currency, prices, on
             <div className="pay__kinds">
               {kinds.map((k) => (
                 <button key={k} type="button" role="radio" aria-checked={pickedKind === k} className="pay__method" data-on={pickedKind === k || undefined}
-                  disabled={busy !== null} onClick={() => { setNewKind(k); setError(null); }}>
+                  disabled={busy !== null || cardFor !== null} onClick={() => { setNewKind(k); setError(null); }}>
                   <span className="pay__radio" aria-hidden />
                   <span className="pay__icon">{KIND_ICON[k]}</span>
                   <span className="pay__name"><span>{t(KIND_LABEL[k])}</span></span>
@@ -284,7 +300,9 @@ export function PaymentCheckout({ serviceName, amountMinor, currency, prices, on
                 </button>
               ))}
             </div>
-            <p className="hg-subtle hg-xs pay__secure"><Lock aria-hidden />{t(oneTime ? 'billing.checkout.methodNote' : 'billing.secure')}</p>
+            {cardFor
+              ? <ForeignCardForm orderId={cardFor} onRegistered={cardSaved} onCancel={() => setCardFor(null)} />
+              : <p className="hg-subtle hg-xs pay__secure"><Lock aria-hidden />{t(oneTime ? 'billing.checkout.methodNote' : cardForm ? 'billing.card.methodNote' : 'billing.secure')}</p>}
           </div>
         )}
         {!options.isLoading && !canAdd && saved.length === 0 && (
@@ -297,7 +315,7 @@ export function PaymentCheckout({ serviceName, amountMinor, currency, prices, on
 
       {/* Two different presses, never one button that means both: adding a method charges nothing and says so; paying
           states what, how much, that it is charged once, and the terms, where the decision is made. */}
-      {showAdd && !chosen && oneTime ? (
+      {cardFor ? null : showAdd && !chosen && oneTime ? (
         // The one-time window: the same consent as paying a saved method — this press is the decision to pay once.
         <>
           <p className="pay__consent hg-small">
@@ -311,7 +329,7 @@ export function PaymentCheckout({ serviceName, amountMinor, currency, prices, on
         </>
       ) : showAdd && !chosen ? (
         <Button variant="primary" size="lg" className="pay__cta" loading={busy === 'add'} disabled={!pickedKind || busy !== null} onClick={add}>
-          {t('billing.manage.add')}
+          {t(cardForm ? 'billing.card.enter' : 'billing.manage.add')}
         </Button>
       ) : (
         <>

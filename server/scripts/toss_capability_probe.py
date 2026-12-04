@@ -3,14 +3,16 @@
     HG_ENV=development .venv/bin/python scripts/toss_capability_probe.py            # prints a redacted table
     … --json docs/payments/capability-<date>.json                                   # also writes the evidence
 
-For every merchant (domestic / easypay / foreign_checkout) this makes up to two calls with the merchant's own secret key
+For every merchant (domestic / easypay / foreign / foreign_checkout) this makes up to two calls with the merchant's own secret key
 (the one-time foreign_checkout merchant gets only the first — it has no billing contract to probe):
 
   1. **authentication** — look up an order id that cannot exist. 404 NOT_FOUND_PAYMENT means the secret is
      accepted; 401 UNAUTHORIZED_KEY means it is not.
   2. **billing-key issuance contract** — `POST /v1/billing/authorizations/issue` with a deliberately invalid
      `authKey`. A merchant contracted for 자동결제 answers that the *auth key* is wrong; one that is not
-     answers that the *product* is not available to it. No key is issued either way.
+     answers that the *product* is not available to it. No key is issued either way. The card-form `foreign`
+     merchant is asked instead `POST /v1/billing/authorizations/card` for an all-zero card number (if Toss ever
+     issued a key for it, the key is deleted at once).
 
 What this can NOT establish, and what therefore still needs one controlled real transaction per method
 (docs/payments/BILLING.md): that a real card registers, that the charge is approved, and in which currency
@@ -37,6 +39,9 @@ from app.services.payments import ProviderError  # noqa: E402
 #: Toss's answers to a bogus auth key that mean "this merchant may issue billing keys; that key is just wrong".
 CONTRACT_OK = {"INVALID_AUTH_KEY", "NOT_FOUND_AUTH_KEY", "EXPIRED_AUTH_KEY", "INVALID_AUTHORIZE_AUTH", "INVALID_REQUEST",
                "NOT_FOUND", "NOT_FOUND_PAYMENT_SESSION", "INVALID_BILL_KEY_REQUEST"}
+#: …and to a card number that cannot exist, for the card-form (international card) merchant.
+CARD_CONTRACT_OK = {"INVALID_CARD_NUMBER", "INVALID_CARD_EXPIRATION", "INVALID_REQUEST", "INVALID_BILL_KEY_REQUEST",
+                    "NOT_REGISTERED_CARD_COMPANY", "INVALID_CARD_IDENTITY", "INVALID_BIRTH_DAY_FORMAT"}
 
 
 def probe(m: billing.Merchant) -> dict:
@@ -54,6 +59,20 @@ def probe(m: billing.Merchant) -> dict:
     if m.rail != billing.RAIL_BILLING_KEY:
         # A one-time window merchant cannot be probed further without a real window payment: whether it takes an
         # international card in USD is proven only by the controlled live transaction (docs/payments/BILLING.md).
+        return row
+    if m.registration == billing.REG_CARD_FORM:
+        # The card-form merchant has no authKey to exchange: it is asked to issue a key for a card number that cannot
+        # exist (all zeros). "That card is wrong" means the merchant may issue keys from card data.
+        try:
+            issued = client.issue_with_card(card=billing.CardInput(number="0" * 16, expiry_month="12", expiry_year="99",
+                                                                   identity=None, password2=None),
+                                            customer_key=billing.new_customer_key())
+            client.revoke(billing_key=issued.billing_key)  # never keep what a probe was given
+            row["billing_issue"] = {"http_status": 200, "code": None, "verdict": "UNEXPECTED_SUCCESS (key revoked)"}
+        except ProviderError as exc:
+            verdict = "CONTRACT_ACCEPTS_BILLING" if exc.code in CARD_CONTRACT_OK else (
+                "CONTRACT_REFUSES_BILLING" if exc.code in billing.CAPABILITY_CODES else "INCONCLUSIVE")
+            row["billing_issue"] = {"http_status": getattr(exc, "http_status", None), "code": exc.code, "verdict": verdict}
         return row
     try:
         client.issue(auth_key="hg-capability-probe-not-a-real-auth-key", customer_key=billing.new_customer_key())

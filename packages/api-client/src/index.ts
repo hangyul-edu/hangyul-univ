@@ -351,6 +351,13 @@ export function createApiClient(cfg: ApiClientConfig) {
       completePaymentMethod: (registrationId: string, body: { auth_key: string; customer_key: string }) =>
         post<{ payment_method: T.StudentPaymentMethod | null; order_id: string | null; already_completed: boolean }>(
           `/me/payment-methods/registrations/${registrationId}/complete`, body),
+      /**
+       * Register an international card typed into Hangyul's own card form (its provider has no hosted registration
+       * window). The server relays it once for a billing key and keeps only the last four digits. Charges nothing.
+       */
+      registerCard: (body: T.CardRegistrationInput) =>
+        post<{ payment_method: T.StudentPaymentMethod | null; order_id: string | null; already_completed: boolean }>(
+          '/me/payment-methods/cards', { kind: 'FOREIGN_CARD', ...body }),
       failPaymentMethod: (registrationId: string, code: string | null) =>
         post<{ status: string; code: string; order_id: string | null }>(`/me/payment-methods/registrations/${registrationId}/fail`, { code }),
       setDefaultPaymentMethod: (id: string) => post<{ items: T.StudentPaymentMethod[] }>(`/me/payment-methods/${id}/default`, {}),

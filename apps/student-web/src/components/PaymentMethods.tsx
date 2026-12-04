@@ -17,6 +17,7 @@ import { useState, type ReactNode } from 'react';
 
 import { failureCode, failureKey, KIND_LABEL, openPaymentMethodRegistration, railOf } from '../lib/billing';
 import { useT } from '../lib/i18n';
+import { ForeignCardForm } from './ForeignCardForm';
 import { methodLabel } from './PaymentCheckout';
 
 const KIND_ICON: Record<PaymentMethodKind, ReactNode> = {
@@ -36,6 +37,8 @@ export function PaymentMethods() {
   const [removing, setRemoving] = useState<StudentPaymentMethod | null>(null);
   const [adding, setAdding] = useState(false);
   const [busyKind, setBusyKind] = useState<PaymentMethodKind | null>(null);
+  /** The international card form is open (its provider has no hosted registration window). */
+  const [cardOpen, setCardOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['payment-options'] });
@@ -53,8 +56,9 @@ export function PaymentMethods() {
   const add = async (kind: PaymentMethodKind) => {
     if (busyKind) return;
     if (preview) { setError(t('billing.previewOff')); return; }
-    setBusyKind(kind);
     setError(null);
+    if (cardFormKind(kind)) { setCardOpen(true); return; }
+    setBusyKind(kind);
     try {
       const reg = await api.me.startPaymentMethod(kind, null);
       await openPaymentMethodRegistration(reg); // the browser leaves for the provider's secure page
@@ -65,8 +69,10 @@ export function PaymentMethods() {
   };
 
   const items = q.data?.saved ?? [];
-  // Only billing-key methods can be saved; an international card pays once in the provider window and is never added here.
+  // Only billing-key methods can be saved (an international card is one too, unless this server pays it in the one-time window).
   const kinds = (q.data?.methods ?? []).filter((m) => m.available && railOf(m.kind, m.rail) === 'BILLING_KEY').map((m) => m.kind);
+  const cardFormKind = (k: PaymentMethodKind) => (q.data?.methods ?? []).some((m) => m.kind === k && m.registration === 'CARD_FORM');
+  const cardFormOffered = kinds.some(cardFormKind);
   // Nothing to manage and nothing that could be added: the section would be an empty box, so it is not shown.
   if (q.isLoading || (items.length === 0 && kinds.length === 0)) return null;
 
@@ -110,13 +116,18 @@ export function PaymentMethods() {
           <p className="hg-small pay__addlede">{t(items.length ? 'billing.addChoose' : 'billing.manage.empty')}</p>
           <div className="pay__kinds">
             {kinds.map((k) => (
-              <button key={k} type="button" className="pay__kind" disabled={busyKind !== null} onClick={() => add(k)}>
+              <button key={k} type="button" className="pay__kind" disabled={busyKind !== null}
+                aria-pressed={cardOpen && cardFormKind(k) ? true : undefined} data-on={cardOpen && cardFormKind(k) ? '' : undefined}
+                onClick={() => { if (cardOpen && cardFormKind(k)) return; setCardOpen(false); void add(k); }}>
                 <span className="pay__icon">{KIND_ICON[k]}</span>
                 <span>{t(KIND_LABEL[k])}</span>
               </button>
             ))}
           </div>
-          <p className="hg-subtle hg-xs pay__secure"><Lock aria-hidden />{t('billing.secure')}</p>
+          {cardOpen
+            ? <ForeignCardForm onCancel={() => setCardOpen(false)}
+                onRegistered={() => { setCardOpen(false); setAdding(false); toast.success(t('billing.manage.addedNotice')); void refresh(); }} />
+            : <p className="hg-subtle hg-xs pay__secure"><Lock aria-hidden />{t(cardFormOffered ? 'billing.secureMixed' : 'billing.secure')}</p>}
         </div>
       )}
       {error && <Callout tone="danger">{error}</Callout>}

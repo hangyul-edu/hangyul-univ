@@ -95,3 +95,30 @@
 .pay-return__back { justify-self: center; min-block-size: 44px; display: inline-flex; align-items: center; }
 
 @media (prefers-reduced-motion: reduce) { .pay__method, .pay__kind { transition: none; } }
+
+/* International card form (the provider has no hosted registration window for it) */
+.pay__card {
+  display: grid; gap: var(--hg-space-3); padding: var(--hg-space-4);
+  border: 1px solid var(--hg-border-subtle); border-radius: var(--hg-radius-md); background: var(--hg-surface);
+}
+.paym .pay__card { max-inline-size: 560px; }
+.pay__card .hg-field { margin: 0; }
+.pay__card input[inputmode="numeric"] { font-variant-numeric: tabular-nums; letter-spacing: .03em; }
+.pay__cardnum { position: relative; }
+.pay__cardnum .hg-input { padding-inline-end: 104px; }
+.pay__brand {
+  position: absolute; inset-block-start: 50%; inset-inline-end: 10px; transform: translateY(-50%);
+  padding: 2px 8px; border-radius: 999px; background: var(--hg-surface-warm); color: var(--hg-text-secondary);
+  font-size: var(--hg-text-xs); font-weight: var(--hg-weight-semibold); letter-spacing: .02em; pointer-events: none;
+}
+.pay__cardrow { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--hg-space-3); align-items: start; }
+.pay__cardhint { margin: calc(-1 * var(--hg-space-2)) 0 0; line-height: 1.5; }
+.pay__cardfoot { display: grid; gap: var(--hg-space-3); padding-block-start: var(--hg-space-3); border-block-start: 1px solid var(--hg-border-subtle); }
+.pay__cardfoot .pay__secure { margin: 0; }
+.pay__cardactions { display: flex; justify-content: flex-end; gap: var(--hg-space-2); flex-wrap: wrap; }
+.paym .pay__kind[data-on] { border-color: var(--hg-primary); box-shadow: 0 0 0 1px var(--hg-primary); background: var(--hg-primary-subtle, #FFF1E7); }
+@media (max-width: 420px) {
+  .pay__card { padding: var(--hg-space-3); }
+  .pay__cardactions { flex-direction: column-reverse; }
+  .pay__cardactions > * { inline-size: 100%; }
+}

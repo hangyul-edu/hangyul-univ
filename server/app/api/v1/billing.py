@@ -1,10 +1,11 @@
 """Payments — two rails, both one-time (owner decisions: final product pass; international cards 2026-12).
 
-    BILLING_KEY  (Korean card, Toss Pay, Naver Pay — KRW)
-        choose plan → order (server-priced) → payment method (saved, or registered in Toss's hosted window)
+    BILLING_KEY  (Korean card, Toss Pay, Naver Pay — KRW; international card — USD)
+        choose plan → order (server-priced) → payment method (saved, or registered: Korean methods in Toss's hosted
+        window, an international card through Hangyul's card form → ``POST /me/payment-methods/cards``)
         → the student confirms the one-time amount → ONE server-side billing charge → PAID → entitlement
 
-    CHECKOUT     (international card — USD; Toss's 자동결제 takes domestic cards only)
+    CHECKOUT     (international card, only on a deployment without HG_TOSS_FOREIGN_BILLING_* — USD)
         choose plan → order (server-priced, USD) → the student confirms the one-time amount → Toss's hosted
         one-time window, international cards only → return URL → ONE server-side confirm → PAID → entitlement
 
@@ -21,9 +22,9 @@ What every endpoint here holds to:
 * **Exactly once.** A row lock on the order, a per-student purchase lock, a durable CHARGING state written
   before the network call, one provider order id and one idempotency key per attempt, and a provider lookup
   before any new attempt — on both rails.
-* **No card data, no rerouting.** Nothing here accepts a card number. A method whose merchant cannot do its
-  rail is refused by name; an international card is never charged on a billing key and a Korean card is
-  never sent to the one-time window.
+* **Card data passes, never stays.** Only ``POST /me/payment-methods/cards`` accepts a card number: it is
+  validated, relayed once to Toss for a billing key, and dropped — never stored, logged, audited or echoed (not
+  even in a validation error). A method whose merchant cannot do its rail is refused by name, never rerouted.
 """
 
 from __future__ import annotations
@@ -35,9 +36,9 @@ import time
 import uuid
 from collections import defaultdict, deque
 from datetime import timedelta
-from typing import Literal
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
@@ -114,10 +115,10 @@ def customer_key(db: Session, user_id) -> str:
 
 
 def _chargeable(m: StudentPaymentMethod) -> bool:
-    # An international card is never a saved billing method (Toss's 자동결제 takes domestic cards only): any such row
-    # left from before the one-time rail is history and can never be charged.
+    # A kind this deployment pays in the one-time window is never charged on a saved key (rows from the retired key-in
+    # route hold no credential at all).
     return (m.status == "ACTIVE" and bool(m.reusable) and bool(m.billing_key_ciphertext)
-            and m.kind in billing_svc.BILLING_KINDS)
+            and billing_svc.rail_of(m.kind) == billing_svc.RAIL_BILLING_KEY)
 
 
 def method_payload(m: StudentPaymentMethod, *, currency: str | None = None) -> dict:
@@ -160,7 +161,7 @@ def settle_initial_state(db: Session, order: Order) -> None:
     """Where an order stands: ready to charge a saved method, payable in the one-time window, or needing a method."""
     if _usable_methods(db, order.user_id, order.currency):
         order.payment_state = "BILLING_KEY_READY"
-    elif any(billing_svc.availability(k, currency=order.currency).available for k in billing_svc.CHECKOUT_KINDS):
+    elif any(billing_svc.availability(k, currency=order.currency).available for k in billing_svc.checkout_kinds()):
         order.payment_state = "CHECKOUT_READY"
     else:
         order.payment_state = "PAYMENT_METHOD_REQUIRED"
@@ -251,7 +252,9 @@ def payment_options(request: Request, order_id: uuid.UUID | None = None, currenc
     for kind in billing_svc.METHOD_KINDS:
         av = billing_svc.availability(kind, currency=currency)
         methods.append({"kind": kind, "available": av.available, "reason": av.reason, "currency": av.currency,
-                        "rail": billing_svc.rail_of(kind)})
+                        "rail": billing_svc.rail_of(kind),
+                        #: HOSTED: Toss's registration window. CARD_FORM: Hangyul's own card form. None: one-time window.
+                        "registration": billing_svc.registration_of(kind)})
     return {
         # A public visitor of a server on the demo provider is told payment is not available — because it is not.
         "provider": s.payment_provider if s.payment_provider != "demo" or demo_allowed(request.headers) else "none",
@@ -293,9 +296,12 @@ def start_registration(body: RegistrationIn, p: Principal = Depends(require_stud
     customer key and the two return URLs — and nothing else. No card field exists on Hangyul's side.
     """
     s = get_settings()
-    if body.kind in billing_svc.CHECKOUT_KINDS:
-        # An international card is paid in Toss's one-time window and is never saved: Toss's 자동결제 does not take it.
+    if billing_svc.rail_of(body.kind) == billing_svc.RAIL_CHECKOUT:
+        # On a deployment without a foreign billing merchant, an international card pays once in Toss's window.
         raise _refuse(409, "CHECKOUT_ONLY", "International cards are paid in the secure one-time payment window.")
+    if billing_svc.registration_of(body.kind) == billing_svc.REG_CARD_FORM:
+        # There is no hosted window for this merchant: the card is registered through POST /me/payment-methods/cards.
+        raise _refuse(409, "CARD_FORM_REQUIRED", "This card is registered with the card form.")
     order = None
     if body.order_id is not None:
         order = _locked_order(db, body.order_id, p.id)
@@ -422,7 +428,12 @@ def complete_registration(registration_id: uuid.UUID, body: RegistrationComplete
         category = billing_svc.failure_category(exc.code)
         raise _refuse(402, category if category != "PAYMENT_FAILED" else "KEY_ISSUE_FAILED",
                       "The payment method could not be registered.") from None
+    return _store_issued(db, p, reg, merchant, issued, ck)
 
+
+def _store_issued(db: Session, p: Principal, reg: PaymentMethodRegistration, merchant: billing_svc.Merchant,
+                  issued: billing_svc.IssuedKey, ck: str) -> dict:
+    """Seal a freshly issued billing key, save (or replace) the method and close the registration. Charges nothing."""
     try:
         sealed = crypto.seal(issued.billing_key, aad=str(p.id))
         fp = billing_svc.fingerprint(issued.billing_key)
@@ -485,6 +496,140 @@ def complete_registration(registration_id: uuid.UUID, body: RegistrationComplete
     track(db, "payment_method_added", user_id=p.id, properties={"kind": reg.kind})
     db.commit()
     return {"payment_method": method_payload(method), "order_id": order_id, "already_completed": False}
+
+
+# ---------------------------------------------------------------------------- card form (international card)
+
+#: Failed card-form registrations a student may make in an hour before the form is closed for them. Card testing (a
+#: stolen list tried number by number) is the attack this endpoint invites; the per-request limiter is the other bound.
+CARD_FORM_MAX_FAILURES_PER_HOUR = 5
+
+_CARD_FIELDS = frozenset({"kind", "order_id", "card_number", "expiry_month", "expiry_year", "birth_date", "card_password"})
+
+
+def _card_invalid(field: str) -> HTTPException:
+    # Never the value: only which field is wrong.
+    return _refuse(422, "CARD_DETAILS_INVALID", "Check the card details.", field=field)
+
+
+def _parse_card(payload: object) -> tuple[uuid.UUID | None, billing_svc.CardInput]:
+    """The card form's body, checked by hand.
+
+    Not a pydantic model on purpose: FastAPI's validation error echoes the offending ``input`` back to the browser
+    (and into any log that records responses) — for this body that would be the card number.
+    """
+    if not isinstance(payload, dict) or set(payload) - _CARD_FIELDS:
+        raise _refuse(422, "CARD_DETAILS_INVALID", "Check the card details.")
+    if payload.get("kind", "FOREIGN_CARD") != "FOREIGN_CARD":
+        raise _refuse(422, "CARD_DETAILS_INVALID", "Only an international card is registered with this form.", field="kind")
+
+    def digits(name: str) -> str:
+        v = payload.get(name)
+        if v is None:
+            return ""
+        if not isinstance(v, (str, int)) or isinstance(v, bool):
+            raise _card_invalid(name)
+        v = str(v)
+        if len(v) > 40 or not all(c.isdigit() or c in " -/." for c in v):
+            raise _card_invalid(name)
+        return "".join(c for c in v if c.isdigit())
+
+    order_id = None
+    if payload.get("order_id") is not None:
+        try:
+            order_id = uuid.UUID(str(payload["order_id"]))
+        except ValueError:
+            raise _refuse(422, "CARD_DETAILS_INVALID", "Check the card details.", field="order_id") from None
+    number = digits("card_number")
+    # Toss: cardNumber "최소 길이 14자, 최대 길이 16자".
+    if not 14 <= len(number) <= 16 or not billing_svc.luhn_ok(number):
+        raise _card_invalid("card_number")
+    month, year = digits("expiry_month"), digits("expiry_year")
+    if not month or not 1 <= int(month) <= 12:
+        raise _card_invalid("expiry_month")
+    if len(year) == 4:
+        year = year[2:]
+    if len(year) != 2:
+        raise _card_invalid("expiry_year")
+    today = utcnow()
+    if (2000 + int(year), int(month)) < (today.year, today.month):
+        raise _card_invalid("expiry_year")
+    birth = digits("birth_date")
+    if len(birth) == 8:  # YYYYMMDD → YYMMDD
+        birth = birth[2:]
+    if birth and (len(birth) != 6 or not 1 <= int(birth[2:4]) <= 12 or not 1 <= int(birth[4:6]) <= 31):
+        raise _card_invalid("birth_date")
+    password = digits("card_password")
+    if password and len(password) != 2:
+        raise _card_invalid("card_password")
+    return order_id, billing_svc.CardInput(number=number, expiry_month=month.zfill(2), expiry_year=year,
+                                           identity=birth or None, password2=password or None)
+
+
+@router.post("/payment-methods/cards", status_code=201, dependencies=[Depends(_rate_limited)])
+def register_card(payload: Any = Body(...), p: Principal = Depends(require_student), db: Session = Depends(get_db)):
+    """Register an international card typed into Hangyul's own form (the foreign-card 자동결제 merchant has no hosted
+    registration window): relay it once to ``POST /v1/billing/authorizations/card``, seal the billing key, save the method.
+
+    **This charges nothing and activates nothing.** The order (if any) moves to BILLING_KEY_READY and waits for the
+    student to confirm the one-time amount. The card is never stored, logged, audited or returned.
+    """
+    order_id, card = _parse_card(payload)
+    payload.clear()  # _parse_card accepted only a dict
+    kind = billing_svc.FOREIGN_CARD
+    if billing_svc.registration_of(kind) != billing_svc.REG_CARD_FORM:
+        raise _refuse(409, "CHECKOUT_ONLY", "International cards are paid in the secure one-time payment window.")
+    since = utcnow() - timedelta(hours=1)
+    failures = db.scalar(select(func.count()).select_from(PaymentMethodRegistration).where(
+        PaymentMethodRegistration.user_id == p.id, PaymentMethodRegistration.kind == kind,
+        PaymentMethodRegistration.status == "FAILED", PaymentMethodRegistration.created_at >= since)) or 0
+    if failures >= CARD_FORM_MAX_FAILURES_PER_HOUR:
+        raise _refuse(429, "TOO_MANY_PAYMENT_ATTEMPTS", "Too many attempts. Please wait an hour and try again.")
+    order = None
+    if order_id is not None:
+        order = _locked_order(db, order_id, p.id)
+        if order.status != OrderStatus.PENDING:
+            raise _refuse(409, "ORDER_NOT_PAYABLE", "This order can no longer be paid.")
+    av = billing_svc.availability(kind, currency=order.currency if order else None)
+    if not av.available:
+        audit(db, action="payment_method.registration_refused", entity_type="user", entity_id=p.id, actor=p,
+              subject_user_id=p.id, detail={"kind": kind, "reason": av.reason})
+        db.commit()
+        code = "CURRENCY_MISMATCH" if av.reason == "CURRENCY_MISMATCH" else "METHOD_UNAVAILABLE"
+        raise _refuse(409 if code == "CURRENCY_MISMATCH" else 503, code, "This payment method is not available.", reason=av.reason)
+    merchant = billing_svc.merchant_for_kind(kind)
+    ck = customer_key(db, p.id)
+    reg = PaymentMethodRegistration(user_id=p.id, kind=kind, provider_mid=merchant.mid, order_id=order.id if order else None,
+                                    status="PENDING", expires_at=utcnow() + timedelta(seconds=billing_svc.REGISTRATION_TTL_SECONDS))
+    db.add(reg)
+    db.flush()
+    audit(db, action="payment_method.registration_started", entity_type="payment_method_registration", entity_id=reg.id,
+          actor=p, subject_user_id=p.id, detail={"kind": kind, "mid": merchant.mid, "order_id": str(order.id) if order else None,
+                                                 "via": billing_svc.REG_CARD_FORM})
+    try:
+        issued = billing_svc.BillingClient(merchant).issue_with_card(
+            card=card, customer_key=ck, customer_email=p.user.email, customer_name=p.user.full_name)
+    except NotConfigured:
+        _close_registration(db, reg, "FAILED", "NOT_CONFIGURED")
+        db.commit()
+        raise _refuse(503, "METHOD_UNAVAILABLE", "This payment method is not available.") from None
+    except ProviderError as exc:
+        _close_registration(db, reg, "FAILED", exc.code)
+        audit(db, action="payment_method.registration_failed", entity_type="payment_method_registration", entity_id=reg.id,
+              actor=p, subject_user_id=p.id, detail={"kind": kind, "mid": merchant.mid, "code": exc.code,
+                                                    "http_status": getattr(exc, "http_status", None)})
+        if exc.code in billing_svc.CAPABILITY_CODES:
+            monitoring.record("PAYMENT_ERROR", "payments.billing", f"card billing-key issuance refused on {merchant.key}: {exc.code}",
+                              detail={"merchant": merchant.key, "mid": merchant.mid, "provider_code": exc.code,
+                                      "http_status": getattr(exc, "http_status", None)})
+        db.commit()
+        status_code = 503 if billing_svc.indeterminate(exc) else 402
+        raise _refuse(status_code, billing_svc.card_form_failure_category(exc.code),
+                      "The card could not be registered. You have not been charged.") from None
+    finally:
+        card = None  # noqa: F841 - the card does not outlive the call
+    out = _store_issued(db, p, reg, merchant, issued, ck)
+    return JSONResponse(status_code=201, content=out)
 
 
 class RegistrationFailIn(BaseModel):
@@ -897,6 +1042,9 @@ def start_checkout(order_id: uuid.UUID, body: CheckoutStartIn, p: Principal = De
                       "shown_minor": body.amount_minor, "shown_currency": body.currency.upper(), "rail": billing_svc.RAIL_CHECKOUT})
         db.commit()
         raise _refuse(409, "AMOUNT_MISMATCH", "The amount shown is out of date. Reload and try again.")
+    if billing_svc.rail_of(body.kind) != billing_svc.RAIL_CHECKOUT:
+        # This deployment registers international cards as a saved method (card form) and charges them on the key.
+        raise _refuse(409, "METHOD_UNAVAILABLE", "This payment method is paid with a saved card.", reason="BILLING_KEY_RAIL")
     av = billing_svc.availability(body.kind, currency=order.currency)
     if not av.available:
         db.commit()

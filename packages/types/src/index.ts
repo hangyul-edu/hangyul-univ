@@ -505,6 +505,11 @@ export type PaymentState =
   | 'PAID' | 'FAILED' | 'CANCELLED' | 'REFUNDED' | 'PARTIALLY_REFUNDED';
 /** BILLING_KEY: a saved method charged once. CHECKOUT: Toss's hosted one-time window (international cards). */
 export type PaymentRail = 'BILLING_KEY' | 'CHECKOUT';
+export type PaymentRegistrationFlow = 'HOSTED' | 'CARD_FORM';
+/** The international card form. Sent once to the server, which relays it to the provider; never stored. */
+export interface CardRegistrationInput {
+  card_number: string; expiry_month: string; expiry_year: string; birth_date: string; order_id?: string | null;
+}
 export interface PaymentResult {
   order_id: UUID; status: string; product_code: string; product_name: string;
   kind?: string; add_on_code?: string | null;
@@ -1724,7 +1729,9 @@ export interface PaymentOptions {
   one_time: true;
   recurring: false;
   rails?: PaymentRail[];
-  methods: { kind: PaymentMethodKind; available: boolean; reason: string | null; currency: string | null; rail?: PaymentRail }[];
+  methods: { kind: PaymentMethodKind; available: boolean; reason: string | null; currency: string | null; rail?: PaymentRail;
+    /** How a billing-key method is added: Toss's hosted window, or Hangyul's own card form (international card). */
+    registration?: PaymentRegistrationFlow | null }[];
   saved: StudentPaymentMethod[];
   order: PaymentResult | null;
 }

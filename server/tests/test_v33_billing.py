@@ -5,8 +5,10 @@ that each owner MID really issues a billing key and approves a charge — is pro
 transaction and recorded in docs/payments/BILLING.md; a unit test that needs the network fails for
 reasons that are not the code's.
 
-    rail           a saved method: registration → billing key → one charge. No key-in; an international card is
-                   never a billing key (tests/test_v36_foreign_checkout.py covers its one-time window rail).
+    rail           a saved method: registration → billing key → one charge. No key-in. With only the one-time window
+                   merchant configured (this file's fixture) an international card pays in the window
+                   (tests/test_v36_foreign_checkout.py); with a foreign billing merchant it is a saved card registered
+                   from Hangyul's card form (tests/test_v37_foreign_card_billing.py).
     one-time       a billing key is not a payment; nothing activates before a successful charge
     ownership      another student's order, method or registration is a 404
     amount         the figure charged is the stored one; a stale echo is refused before the provider
@@ -51,6 +53,7 @@ class FakeToss:
 
     def __init__(self):
         self.issues, self.charges, self.revocations, self.cancels, self.lookups = [], [], [], [], []
+        self.card_issues = []              # the international card form's registrations
         self.issue_error = None
         self.charge_error = None
         self.charge_status = "DONE"
@@ -94,6 +97,19 @@ class _FakeClient:
         return billing_svc.IssuedKey(billing_key=f"{CREDENTIAL}{n}", mid=self.merchant.mid, method="카드", last4=f"{4240 + n}",
                                      brand="Visa", issuer_code="4V", acquirer_code="4V", card_type="신용", owner_type="개인",
                                      easy_pay_provider=None)
+
+    def issue_with_card(self, *, card, customer_key, customer_email=None, customer_name=None):
+        """The card-form registration. Records what Toss would have received (the test checks it never goes further)."""
+        self.f.card_issues.append({"number": card.number, "month": card.expiry_month, "year": card.expiry_year,
+                                   "identity": card.identity, "customer_key": customer_key, "mid": self.merchant.mid})
+        if self.merchant.registration != "CARD_FORM":
+            raise ProviderError("NOT_SUPPORTED_METHOD", "not a card-form merchant")
+        if self.f.issue_error:
+            raise self.f.issue_error
+        n = len(self.f.card_issues)
+        return billing_svc.IssuedKey(billing_key=f"{CREDENTIAL}card-{n}", mid=self.merchant.mid, method="카드",
+                                     last4=card.number[-4:], brand="Visa", issuer_code="FV", acquirer_code="FV",
+                                     card_type="신용", owner_type="개인", easy_pay_provider=None)
 
     def charge(self, *, billing_key, customer_key, provider_order_id, amount_minor, currency, order_name, idempotency_key,
                customer_email=None, customer_name=None):
@@ -225,15 +241,16 @@ def test_there_is_no_key_in_and_a_confirm_lives_only_in_the_one_time_client(clie
     assert f"{API}/me/orders/{{order_id}}/pay" in paths
     for gone in ("/me/payments/toss/confirm", "/me/orders/{order_id}/pay-with-card", "/me/orders/{order_id}/pay-with-saved-card"):
         assert f"{API}{gone}" not in paths
-    # …and nothing in the server can reach an ordinary-payment or raw-card endpoint at Toss.
+    # …and nothing in the server can reach the key-in endpoint at Toss; card data goes to Toss from one client only.
     import pathlib
 
     tree = pathlib.Path(billing_svc.__file__).resolve().parents[1]
     source = "\n".join(p.read_text() for p in tree.rglob("*.py"))
-    for needle in ("/v1/payments/key-in", "/v1/billing/authorizations/card", "cardNumber\":"):
-        assert needle not in source, needle
+    assert "/v1/payments/key-in" not in source
     confirms = [p.relative_to(tree).as_posix() for p in tree.rglob("*.py") if '"/v1/payments/confirm"' in p.read_text()]
     assert confirms == ["services/billing.py"]
+    card_calls = [p.relative_to(tree).as_posix() for p in tree.rglob("*.py") if '"/v1/billing/authorizations/card"' in p.read_text()]
+    assert card_calls == ["services/billing.py"]
 
 
 def test_the_commercial_model_is_one_time_and_says_so(client, toss, student):
@@ -277,7 +294,7 @@ def test_options_name_each_method_and_why_it_is_unavailable(client, toss, studen
     by = {m["kind"]: m for m in body["methods"]}
     assert by["FOREIGN_CARD"]["available"] is True and by["FOREIGN_CARD"]["rail"] == "CHECKOUT"
     assert by["DOMESTIC_CARD"] == {"kind": "DOMESTIC_CARD", "available": False, "reason": "CURRENCY_MISMATCH", "currency": "KRW",
-                                   "rail": "BILLING_KEY"}
+                                   "rail": "BILLING_KEY", "registration": "HOSTED"}
     # Easy pay settles won: it cannot pay a dollar order.
     assert by["TOSS_PAY"]["reason"] == "CURRENCY_MISMATCH" and by["NAVER_PAY"]["reason"] == "CURRENCY_MISMATCH"
     assert "_sk_" not in json.dumps(body) and "_ck_" not in json.dumps(body)

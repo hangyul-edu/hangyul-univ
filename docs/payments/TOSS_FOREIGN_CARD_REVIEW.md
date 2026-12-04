@@ -1,5 +1,10 @@
 # Toss Payments — overseas card & USD multi-currency status
 
+> **Update 2026-12-04 (owner decision).** International cards are a saved billing-key method on `bill_talkoab1`, registered
+> through Hangyul's own card form (`POST /me/payment-methods/cards` → `POST /v1/billing/authorizations/card`), because
+> that merchant offers no hosted registration window. The one-time window is used only on a deployment without
+> `HG_TOSS_FOREIGN_BILLING_*`. Implemented, **not live verified**; see [`BILLING.md`](BILLING.md).
+
 > **Update 2026-12-03.** International cards are again paid through Toss's hosted one-time window
 > (`useInternationalCardOnly`, USD, confirmed once by the server) on a separate window merchant — not by key-in and not by
 > billing key, because Toss's automatic payment takes domestic cards only. Implemented, **not live verified**; see

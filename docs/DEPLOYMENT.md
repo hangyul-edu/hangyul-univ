@@ -182,8 +182,10 @@ The same generator holds the `/api` rewrite target (`API_ORIGIN`), which current
 
 8. Payments (after 1–4, on the production host only): run migrations to `v36fcheckout01`; install the two live Toss
    billing merchants (`HG_TOSS_{DOMESTIC,EASYPAY}_BILLING_{MID,CLIENT_KEY,SECRET_KEY,SECURITY_KEY,CURRENCY}`) and the
-   international-card one-time window merchant (`HG_TOSS_FOREIGN_CHECKOUT_{MID,CLIENT_KEY,SECRET_KEY,SECURITY_KEY,CURRENCY}`,
-   a USD MID that is not a `bill_*` MID; `*_FILE` secret mounts work for every key),
+   international-card billing merchant (`HG_TOSS_FOREIGN_BILLING_{MID,SECRET_KEY,SECURITY_KEY,CURRENCY}`, MID
+   `bill_talkoab1`, USD; card form, no client key needed) — or, only if that one is not installed, the one-time window
+   merchant (`HG_TOSS_FOREIGN_CHECKOUT_{MID,CLIENT_KEY,SECRET_KEY,SECURITY_KEY,CURRENCY}`, a USD MID that is not a
+   `bill_*` MID); `*_FILE` secret mounts work for every key,
    `HG_PAYMENT_TOKEN_ENCRYPTION_KEY`, `HG_PAYMENT_PROVIDER=toss`, `HG_TOSS_ENV=live`,
    `HG_TOSS_RETURN_ORIGIN=https://app.univ.talkhangyul.com` into the host's secret store (never a Vercel variable, never
    a file in the tree); register `https://<api-origin>/api/v1/payments/webhooks/toss` in each Toss merchant console;

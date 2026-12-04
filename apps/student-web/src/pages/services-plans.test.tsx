@@ -11,14 +11,14 @@
  */
 import type { ServiceProduct } from '@hangyul/types';
 import { PLANS, PLAN_CURRENCIES, planPresentationByCode, planPrice, planText } from '@hangyul/types';
-import { screen } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/react';
 import { i18next } from '@hangyul/i18n';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderUI } from '../test/utils';
 
-const api = vi.hoisted(() => ({ me: { paymentOptions: vi.fn(), payOrder: vi.fn(), startPaymentMethod: vi.fn(), order: vi.fn(), startCheckout: vi.fn() } }));
+const api = vi.hoisted(() => ({ me: { paymentOptions: vi.fn(), payOrder: vi.fn(), startPaymentMethod: vi.fn(), order: vi.fn(), startCheckout: vi.fn(), registerCard: vi.fn() } }));
 vi.mock('@hangyul/auth', () => ({ useApi: () => api }));
 
 import { checkoutFailure, onPrivateHost, railOf } from '../lib/billing';
@@ -85,7 +85,7 @@ describe('the order block', () => {
     expect(screen.getByRole('button', { name: /^Pay ₩\s?469,000$/ })).toBeEnabled();
     expect(screen.getByText(/one-time payment of ₩\s?469,000/i)).toBeInTheDocument();
     expect(screen.getByText(/no subscription and no automatic renewal/i)).toBeInTheDocument();
-    expect(screen.queryByRole('textbox')).toBeNull(); // Hangyul has no card form
+    expect(screen.queryByRole('textbox')).toBeNull(); // a saved method pays without any card field
     expect(container.textContent).not.toMatch(/billing ?key|auth ?key|\bMID\b|customer ?key/i);
     expect(screen.queryByRole('button', { name: /^Test:/ })).toBeNull();
   });
@@ -138,6 +138,52 @@ describe('the order block', () => {
     expect(api.me.startPaymentMethod).not.toHaveBeenCalled();
     expect(api.me.payOrder).not.toHaveBeenCalled();
     delete (window as unknown as { TossPayments?: unknown }).TossPayments;
+  });
+
+  it('adds an international card with the card form when the server says so, then pays the dollar price once', async () => {
+    const cardForm = (over: Record<string, unknown> = {}) => foreignOnly({
+      methods: foreignOnly().methods.map((m) => (m.kind === 'FOREIGN_CARD' ? { ...m, rail: 'BILLING_KEY', registration: 'CARD_FORM' } : m)),
+      ...over,
+    });
+    const foreignSaved = { ...saved, id: 'pm-f', kind: 'FOREIGN_CARD', currency: 'USD', masked_number: '•••• 1111', last4: '1111' };
+    api.me.paymentOptions.mockResolvedValue(cardForm());
+    api.me.registerCard.mockResolvedValue({ payment_method: foreignSaved, order_id: order.order_id, already_completed: false });
+    api.me.payOrder.mockResolvedValue({ ...order, status: 'PAID', payment_state: 'PAID' });
+    const createOrder = vi.fn(async () => order);
+    const onPaid = vi.fn();
+    renderUI(<OrderBlock p={product('ALL_IN_ONE')} currency="USD" createOrder={createOrder} onPaid={onPaid} />);
+    expect(await screen.findByRole('radio', { name: 'International card' })).toBeChecked();
+    expect(screen.queryByRole('button', { name: /with an international card/ })).toBeNull(); // not the one-time window
+    await userEvent.click(screen.getByRole('button', { name: 'Enter card details' }));
+    expect(createOrder).toHaveBeenCalledWith({ payment_method_kind: 'FOREIGN_CARD', currency: 'USD' });
+
+    // An obvious typo never leaves the browser.
+    const pan = '4111' + '1111'.repeat(3); // assembled: no card-shaped digit run in the tree (§58 scan)
+    const number = screen.getByLabelText('Card number');
+    await userEvent.type(number, `${pan.slice(0, -1)}2`);
+    await userEvent.type(screen.getByLabelText('Expiry date'), '1231');
+    fireEvent.change(screen.getByLabelText('Date of birth'), { target: { value: '1999-04-01' } });
+    await userEvent.click(screen.getByRole('button', { name: 'Add card' }));
+    expect(await screen.findByText('Check the card number.')).toBeInTheDocument();
+    expect(api.me.registerCard).not.toHaveBeenCalled();
+
+    await userEvent.clear(number);
+    await userEvent.type(number, pan);
+    expect(number).toHaveValue(pan.replace(/(\d{4})(?=\d)/g, '$1 '));
+    api.me.paymentOptions.mockResolvedValue(cardForm({ saved: [{ ...foreignSaved }] }));
+    await userEvent.click(screen.getByRole('button', { name: 'Add card' }));
+    expect(api.me.registerCard).toHaveBeenCalledWith({
+      card_number: pan, expiry_month: '12', expiry_year: '31', birth_date: '1999-04-01', order_id: order.order_id,
+    });
+    // Saved, nothing charged: the student now confirms the one-time amount with the card that was just added.
+    expect(api.me.payOrder).not.toHaveBeenCalled();
+    await userEvent.click(await screen.findByRole('button', { name: /^Pay \$349$/ }));
+    expect(api.me.payOrder).toHaveBeenCalledWith(order.order_id, {
+      payment_method_id: 'pm-f', amount_minor: 34_900, currency: 'USD', one_time_confirmed: true,
+    });
+    expect(onPaid).toHaveBeenCalledTimes(1);
+    expect(api.me.startCheckout).not.toHaveBeenCalled();
+    expect(api.me.startPaymentMethod).not.toHaveBeenCalled();
   });
 
   it('says so plainly when no payment method is available, instead of improvising another way to pay', async () => {

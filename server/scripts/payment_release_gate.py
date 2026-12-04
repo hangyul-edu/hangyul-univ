@@ -12,7 +12,8 @@ Fails when:
   * no payment method is VERIFIED (capability validation missing), or one that is VERIFIED is still unavailable;
   * the billing-key envelope key is missing;
   * a Toss secret-shaped string, or any configured secret/security key, appears in a browser bundle;
-  * the server contains a raw-card call, or a `/v1/payments/confirm` call anywhere but the one-time rail's client;
+  * the server contains a key-in call, a card-data billing-key call (`/v1/billing/authorizations/card`) anywhere but the
+    card-form merchant's client, or a `/v1/payments/confirm` call anywhere but the one-time rail's client;
   * the environment is not `production`, or a payment callback / public origin is not a public https origin
     (localhost, a private address and a developer tunnel are refused);
   * the web apps' `/api` rewrite points at a tunnel or a laptop (that is where the charge would be made);
@@ -40,12 +41,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 SECRET_SHAPE = re.compile(r"\b(?:live|test)_g?sk_[A-Za-z0-9]{8,}")
-FORBIDDEN_CALLS = ("/v1/payments/key-in", "/v1/billing/authorizations/card", "requestPayment(")
+FORBIDDEN_CALLS = ("/v1/payments/key-in", "requestPayment(")
 #: The one place a one-time payment may be confirmed: the merchant client, behind the CHECKOUT-rail guard.
 CONFIRM_CALL, CONFIRM_HOME = '"/v1/payments/confirm"', "services/billing.py"
+#: The one place card data may be sent: the merchant client, behind the CARD_FORM-merchant guard.
+CARD_CALL, CARD_HOME = '"/v1/billing/authorizations/card"', "services/billing.py"
 
 
 ROOT = Path(__file__).resolve().parents[2]
+EVIDENCE = ROOT / "docs/payments/live-capabilities.json"
 TUNNEL_OR_LAPTOP = re.compile(r"ngrok|trycloudflare|localtunnel|loca\.lt|serveo|localhost|127\.0\.0\.1")
 
 #: What must be true of the charge path, as source facts: (description, file, pattern).
@@ -72,6 +76,14 @@ RAIL_SOURCE = (
     ("CHARGING is committed before the confirm call", "app/api/v1/billing.py",
      r'pay\.status, pay\.provider_ref = "CHARGING"[\s\S]{0,1600}?db\.commit\(\)[\s\S]{0,700}?\.confirm\(\*\*args\)'),
     ("every confirm carries its attempt's idempotency key", "app/api/v1/billing.py", r'return f"hg-confirm-\{pay\.provider_order_id\}"'),
+    # the international-card card form (billing-key rail)
+    ("card data is sent only by the card-form merchant", "app/services/billing.py",
+     r"def issue_with_card\([\s\S]{0,900}?if self\.merchant\.registration != REG_CARD_FORM"),
+    ("the card request body is cleared after the call", "app/services/billing.py",
+     r'"/v1/billing/authorizations/card"[\s\S]{0,200}?finally:\s+body\.clear\(\)'),
+    ("the card form never echoes its input in a validation error", "app/api/v1/billing.py",
+     r"def register_card\(payload: Any = Body"),
+    ("failed card registrations are capped per student", "app/api/v1/billing.py", r"CARD_FORM_MAX_FAILURES_PER_HOUR"),
 )
 RAIL_TESTS = {
     "tests/test_v33_billing.py": (
@@ -93,6 +105,12 @@ RAIL_TESTS = {
         "test_a_webhook_replay_only_prompts_a_lookup",
         "test_a_fail_return_shows_a_category_and_keeps_the_raw_code_internal",
         "test_the_foreign_rail_is_not_offered_live_until_verified"),
+    "tests/test_v37_foreign_card_billing.py": (
+        "test_an_international_card_is_registered_from_the_card_form_and_charged_once",
+        "test_the_card_never_reaches_a_log_a_response_or_the_database",
+        "test_invalid_card_details_are_refused_before_toss_without_echoing_them",
+        "test_failed_card_registrations_are_capped",
+        "test_the_card_form_is_offered_only_with_a_foreign_billing_merchant"),
 }
 
 
@@ -133,15 +151,15 @@ def rail_problems(run_tests: bool) -> list[str]:
 
 
 def evidence_problems(verified: list[str], billing, s=None) -> list[str]:
-    path = ROOT / "docs/payments/live-capabilities.json"
+    path = EVIDENCE
     if not path.is_file():
         return ["docs/payments/live-capabilities.json (live capability records) is missing."]
     records = json.loads(path.read_text()).get("methods") or {}
     out = []
     for k in billing.METHOD_KINDS:
         rec = records.get(k) or {}
-        key = billing._KIND_MERCHANT[k][0]  # noqa: SLF001
-        rail = billing.rail_of(k)
+        key = billing._merchant_key_for_kind(k, s)  # noqa: SLF001
+        rail = billing.rail_of(k, s)
         if rec.get("rail", billing.RAIL_BILLING_KEY) != rail:
             out.append(f"{k}: the capability record is for another payment rail (expected {rail}).")
         expected_mid = billing.EXPECTED_LIVE_MIDS.get(key)
@@ -193,6 +211,8 @@ def main() -> int:
         if m.configured and m.currency not in sold:
             problems.append(f"the {m.key} merchant settles {m.currency}, which no plan is sold in.")
     for key, mid in billing.EXPECTED_LIVE_MIDS.items():
+        if key == "foreign" and billing.foreign_merchant_key(s) != "foreign":
+            continue  # this deployment takes international cards in the one-time window
         if billing.merchant(key, s).mid != mid:
             problems.append(f"expected live MID {mid} ({key}) is not configured.")
     if not s.live_payment_enabled:
@@ -234,6 +254,8 @@ def main() -> int:
     for f in app_dir.rglob("*.py"):
         if CONFIRM_CALL in f.read_text() and f.relative_to(app_dir).as_posix() != CONFIRM_HOME:
             problems.append(f"a one-time payment confirm outside the one-time rail's client: app/{f.relative_to(app_dir).as_posix()}")
+        if CARD_CALL in f.read_text() and f.relative_to(app_dir).as_posix() != CARD_HOME:
+            problems.append(f"a card-data billing-key call outside the card-form merchant's client: app/{f.relative_to(app_dir).as_posix()}")
 
     for k in billing.METHOD_KINDS:
         try:

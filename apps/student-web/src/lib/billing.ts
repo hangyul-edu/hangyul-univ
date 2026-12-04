@@ -7,8 +7,9 @@
  *   * `requestPayment` — the **one-time** window for an international card (`card.useInternationalCardOnly`). It only
  *     authenticates the card: nothing is charged until the server confirms that payment once, after the return.
  *
- * Hangyul renders no card field; the card is typed into Toss's window and never reaches this origin. Nothing is
- * hard-coded: SDK URL, public client key, customer key, amount, order id and return URLs all come from the server, so
+ * Korean methods and the one-time window are typed into Toss's own pages. The one exception is the international card on
+ * a deployment whose provider merchant has no hosted registration window (`registration: 'CARD_FORM'`): it is typed into
+ * `components/ForeignCardForm.tsx` and sent once to Hangyul's server, never stored. Nothing is hard-coded: SDK URL, public client key, customer key, amount, order id and return URLs all come from the server, so
  * the server owns which merchant is in use and what is asked for.
  */
 import type { CheckoutStart, PaymentMethodKind, PaymentRail, PaymentRegistration } from '@hangyul/types';
@@ -120,6 +121,7 @@ const FAILURES = new Set([
   'EXPIRED_CARD', 'SUSPENDED_CARD', 'LIMIT_EXCEEDED', 'PROVIDER_TEMPORARY', 'DUPLICATE_REQUEST', 'CURRENCY_MISMATCH',
   'PAYMENT_IN_PROGRESS', 'PAYMENT_METHOD_REQUIRED', 'AMOUNT_MISMATCH', 'TOO_MANY_PAYMENT_ATTEMPTS', 'PAYMENT_UNAVAILABLE',
   'ORDER_NOT_PAYABLE', 'REGISTRATION_CLOSED', 'PAYMENT_UNDER_REVIEW', 'PLAN_ALREADY_ACTIVE',
+  'CARD_NUMBER_INVALID', 'CARD_EXPIRY_INVALID', 'CARD_IDENTITY_INVALID', 'CARD_PASSWORD_INVALID',
 ]);
 
 export function failureKey(code: string | null | undefined): string {
