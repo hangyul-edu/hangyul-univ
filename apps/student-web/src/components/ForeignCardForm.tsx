@@ -10,11 +10,16 @@
  *
  *   * the card lives in this component's state only — not in a query cache, a URL, storage or an analytics event — and
  *     is cleared once it has been registered, or when the provider refused that very field;
- *   * the browser checks what it can (digits, Luhn, a future expiry, a real date of birth) so an obvious typo never
- *     reaches the provider, and the server checks everything again;
+ *   * it asks for the card number and expiry date only — the foreign-card guide's requirement for a card issued
+ *     abroad ("해외발급 카드: 카드번호 + 유효기간", docs/해외카드_빌링 개발 가이드.pdf p.2). A date of birth or card
+ *     password is a Korean-card credential and is never asked for;
+ *   * it says, before the card is added, that the provider places a small check on the card and cancels it at once
+ *     (the guide's "100원 결제 … 결제 후 바로 취소", in the merchant's currency: US dollars) — so a pending line on a statement is not
+ *     mistaken for the plan purchase or a fee;
+ *   * the browser checks what it can (digits, Luhn, a future expiry) so an obvious typo never reaches the provider,
+ *     and the server checks everything again;
  *   * an error names the field to fix — never repeats what was typed;
- *   * every field is a plain numeric text field formatted as it is typed (no native date picker: its format follows the
- *     browser, not the page, and scrolling back decades for a birth year is a chore).
+ *   * every field is a plain numeric text field formatted as it is typed.
  */
 import { useApi } from '@hangyul/auth';
 import { Lock } from '@hangyul/icons';
@@ -25,7 +30,7 @@ import { useId, useState, type FormEvent } from 'react';
 import { failureCode, failureKey } from '../lib/billing';
 import { useT } from '../lib/i18n';
 
-type FieldName = 'card_number' | 'expiry' | 'birth_date';
+type FieldName = 'card_number' | 'expiry';
 
 const digits = (v: string) => v.replace(/\D/g, '');
 
@@ -55,9 +60,9 @@ export function cardBrand(raw: string): string | null {
   return null;
 }
 
-/** Sixteen digits as four groups of four as the student types; American Express (15 digits) as 4-6-5. */
+/** Groups of four as the student types (up to 19 digits); American Express (15 digits) as 4-6-5. */
 export function formatCardNumber(raw: string): string {
-  const d = digits(raw).slice(0, 16);
+  const d = digits(raw).slice(0, 19);
   if (/^3[47]/.test(d)) return [d.slice(0, 4), d.slice(4, 10), d.slice(10, 15)].filter(Boolean).join(' ');
   return d.replace(/(\d{4})(?=\d)/g, '$1 ');
 }
@@ -68,42 +73,24 @@ export function formatExpiry(raw: string): string {
   return d.length > 2 ? `${d.slice(0, 2)} / ${d.slice(2)}` : d;
 }
 
-/** "19990401" → "1999 / 04 / 01" as the student types. */
-export function formatBirthDate(raw: string): string {
-  const d = digits(raw).slice(0, 8);
-  return [d.slice(0, 4), d.slice(4, 6), d.slice(6, 8)].filter(Boolean).join(' / ');
-}
-
-/** "1999 / 04 / 01" → "1999-04-01", or null when it is not a real date in the past. */
-export function birthDateIso(raw: string, now = new Date()): string | null {
-  const d = digits(raw);
-  if (d.length !== 8) return null;
-  const [y, m, day] = [Number(d.slice(0, 4)), Number(d.slice(4, 6)), Number(d.slice(6, 8))];
-  const date = new Date(Date.UTC(y, m - 1, day));
-  if (y < 1900 || date.getUTCMonth() !== m - 1 || date.getUTCDate() !== day || date > now) return null;
-  return `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`;
-}
-
 /** Which fields are wrong, judged in the browser. Empty when the form may be sent. */
-export function cardFormErrors(v: { number: string; expiry: string; birth: string }, now = new Date()): FieldName[] {
+export function cardFormErrors(v: { number: string; expiry: string }, now = new Date()): FieldName[] {
   const out: FieldName[] = [];
   const n = digits(v.number);
-  if (n.length < 14 || n.length > 16 || !luhnValid(n)) out.push('card_number');
+  if (n.length < 13 || n.length > 19 || !luhnValid(n)) out.push('card_number');
   const e = digits(v.expiry);
   const month = Number(e.slice(0, 2));
   const year = 2000 + Number(e.slice(2, 4));
   if (e.length !== 4 || month < 1 || month > 12 || year * 12 + month < now.getFullYear() * 12 + now.getMonth() + 1) out.push('expiry');
-  if (!birthDateIso(v.birth, now)) out.push('birth_date');
   return out;
 }
 
 /** The server's card-form refusals, to the field they are about. */
 const SERVER_FIELD: Record<string, FieldName> = {
   CARD_NUMBER_INVALID: 'card_number', CARD_EXPIRY_INVALID: 'expiry', EXPIRED_CARD: 'expiry',
-  CARD_IDENTITY_INVALID: 'birth_date',
 };
 const DETAIL_FIELD: Record<string, FieldName> = {
-  card_number: 'card_number', expiry_month: 'expiry', expiry_year: 'expiry', birth_date: 'birth_date',
+  card_number: 'card_number', expiry_month: 'expiry', expiry_year: 'expiry',
 };
 
 export function ForeignCardForm({ orderId, onRegistered, onCancel }: {
@@ -117,12 +104,11 @@ export function ForeignCardForm({ orderId, onRegistered, onCancel }: {
   const uid = useId();
   const [number, setNumber] = useState('');
   const [expiry, setExpiry] = useState('');
-  const [birth, setBirth] = useState('');
   const [wrong, setWrong] = useState<FieldName[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const reset = () => { setNumber(''); setExpiry(''); setBirth(''); };
+  const reset = () => { setNumber(''); setExpiry(''); };
   const fieldError = (f: FieldName) => (wrong.includes(f) ? t(`billing.card.invalid.${f}`) : undefined);
   const edit = (f: FieldName, set: (v: string) => void, v: string) => {
     set(v);
@@ -134,7 +120,7 @@ export function ForeignCardForm({ orderId, onRegistered, onCancel }: {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (busy) return;
-    const bad = cardFormErrors({ number, expiry, birth });
+    const bad = cardFormErrors({ number, expiry });
     setWrong(bad);
     setError(null);
     if (bad.length) {
@@ -145,8 +131,7 @@ export function ForeignCardForm({ orderId, onRegistered, onCancel }: {
     const exp = digits(expiry);
     try {
       const r = await api.me.registerCard({
-        card_number: digits(number), expiry_month: exp.slice(0, 2), expiry_year: exp.slice(2, 4),
-        birth_date: birthDateIso(birth) ?? '', order_id: orderId ?? null,
+        card_number: digits(number), expiry_month: exp.slice(0, 2), expiry_year: exp.slice(2, 4), order_id: orderId ?? null,
       });
       reset();
       onRegistered(r.payment_method);
@@ -173,7 +158,7 @@ export function ForeignCardForm({ orderId, onRegistered, onCancel }: {
       <Field label={t('billing.card.number')} htmlFor={`${uid}-card_number`} error={fieldError('card_number')}>
         <div className="pay__cardnum">
           <Input id={`${uid}-card_number`} name="cc-number" inputMode="numeric" autoComplete="cc-number" placeholder="0000 0000 0000 0000"
-            value={number} invalid={wrong.includes('card_number')} disabled={busy} maxLength={19} spellCheck={false}
+            value={number} invalid={wrong.includes('card_number')} disabled={busy} maxLength={23} spellCheck={false}
             onChange={(e) => edit('card_number', setNumber, formatCardNumber(e.target.value))} />
           {brand && <span className="pay__brand" aria-hidden>{brand}</span>}
         </div>
@@ -184,13 +169,8 @@ export function ForeignCardForm({ orderId, onRegistered, onCancel }: {
             value={expiry} invalid={wrong.includes('expiry')} disabled={busy} maxLength={7}
             onChange={(e) => edit('expiry', setExpiry, formatExpiry(e.target.value))} />
         </Field>
-        <Field label={t('billing.card.birthDate')} htmlFor={`${uid}-birth_date`} error={fieldError('birth_date')}>
-          <Input id={`${uid}-birth_date`} name="bday" inputMode="numeric" autoComplete="bday" placeholder={t('billing.card.birthDatePlaceholder')}
-            value={birth} invalid={wrong.includes('birth_date')} disabled={busy} maxLength={14} aria-describedby={`${uid}-bh`}
-            onChange={(e) => edit('birth_date', setBirth, formatBirthDate(e.target.value))} />
-        </Field>
       </div>
-      <p className="hg-subtle hg-xs pay__cardhint" id={`${uid}-bh`}>{t('billing.card.birthDateHint')}</p>
+      <p className="hg-subtle hg-xs pay__cardhint">{t('billing.card.validationHold')}</p>
       {error && <Callout tone="danger">{error}</Callout>}
       <div className="pay__cardfoot">
         <p className="hg-subtle hg-xs pay__secure"><Lock aria-hidden />{t('billing.card.secure')}</p>

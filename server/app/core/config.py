@@ -154,6 +154,11 @@ class Settings(BaseSettings):
     toss_capability_foreign_card: str = "UNVERIFIED"
     toss_capability_toss_pay: str = "UNVERIFIED"
     toss_capability_naver_pay: str = "UNVERIFIED"
+    #: Comma-separated e-mail addresses of Hangyul's own staff test accounts (student role). In live mode an
+    #: UNVERIFIED method is offered to these accounts only, so the controlled first real transaction per method
+    #: (BILLING.md §5) can be made before any customer sees the method. BLOCKED stays blocked for everyone; real money
+    #: moves (HG_LIVE_PAYMENT_ENABLED must be on). Remove an address when its verification is done.
+    toss_internal_tester_emails: str = ""
     #: The master switch for charging real money. False by default: live keys alone do not take a payment.
     #: Turn it on only on the production payment host (HTTPS, durable, backed up, monitored).
     live_payment_enabled: bool = False

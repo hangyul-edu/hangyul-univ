@@ -48,6 +48,7 @@ import hashlib
 import hmac
 import re
 import secrets
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 import httpx
@@ -95,6 +96,9 @@ MERCHANT_KEYS = tuple(_MERCHANT_SETTINGS)
 #: (결제창) MID has not been given to the codebase: it is whatever HG_TOSS_FOREIGN_CHECKOUT_MID says, and the
 #: release gate holds it to the MID recorded with its live evidence in docs/payments/live-capabilities.json.
 EXPECTED_LIVE_MIDS = {"domestic": "bill_talko18s0", "easypay": "bill_talkspm0", "foreign": "bill_talkoab1"}
+#: …and the currency each one is contracted in. "해외카드 빌링은 통화(KRW, USD등)별로 MID가 구분됩니다" (해외카드 빌링 개발
+#: 가이드 p.1): bill_talkoab1 is the USD foreign-card MID; the domestic and easy-pay MIDs settle won.
+EXPECTED_CURRENCIES = {"domestic": "KRW", "easypay": "KRW", "foreign": "USD"}
 
 
 def foreign_merchant_key(s: Settings | None = None) -> str:
@@ -290,6 +294,24 @@ class Availability:
     mode: str  # test | live
 
 
+#: Whether the request being served is a Hangyul staff test account named in HG_TOSS_INTERNAL_TESTER_EMAILS. Set
+#: explicitly by each student payment endpoint (``internal_tester_scope``); FastAPI runs a sync endpoint in its own copied
+#: context, so the flag cannot leak into another request. Default: a customer.
+_INTERNAL_TESTER: ContextVar[bool] = ContextVar("hg_internal_payment_tester", default=False)
+
+
+def internal_tester_emails(s: Settings | None = None) -> frozenset[str]:
+    s = s or get_settings()
+    return frozenset(e.strip().lower() for e in (s.toss_internal_tester_emails or "").split(",") if e.strip())
+
+
+def internal_tester_scope(email: str | None, s: Settings | None = None) -> bool:
+    """Mark this request as an internal tester's (or not). Returns the flag."""
+    flag = bool(email) and email.strip().lower() in internal_tester_emails(s)
+    _INTERNAL_TESTER.set(flag)
+    return flag
+
+
 def availability(kind: str, *, currency: str | None = None, s: Settings | None = None) -> Availability:
     """May this kind of payment method be offered — for registration, and for an order in ``currency``?
 
@@ -326,7 +348,9 @@ def availability(kind: str, *, currency: str | None = None, s: Settings | None =
         return no("PROVIDER_CAPABILITY_BLOCKED")
     if m.rail == RAIL_BILLING_KEY and m.registration == REG_HOSTED and kind not in _BILLING_AUTH:
         return no("PROVIDER_SPEC_REQUIRED")
-    if mode == "live" and cap != "VERIFIED":
+    if mode == "live" and cap != "VERIFIED" and not _INTERNAL_TESTER.get():
+        # Customers see a live method only once a real transaction has proven it. Hangyul's own test accounts
+        # (HG_TOSS_INTERNAL_TESTER_EMAILS) may use an UNVERIFIED one — that is how the proving transaction is made.
         return no("CAPABILITY_UNVERIFIED")
     if currency and m.currency != currency.upper():
         return no("CURRENCY_MISMATCH")
@@ -335,6 +359,25 @@ def availability(kind: str, *, currency: str | None = None, s: Settings | None =
 
 def available_kinds(*, currency: str | None = None, s: Settings | None = None) -> list[str]:
     return [k for k in METHOD_KINDS if availability(k, currency=currency, s=s).available]
+
+
+def architecture_violations(s: Settings) -> list[str]:
+    """Where this configuration departs from the contracted payment architecture (the owner-supplied Toss guides in
+    docs/). Checked by the launch gate; a server that breaks it still starts, it just must not be launched."""
+    out: list[str] = []
+    if foreign_merchant_key(s) != "foreign":
+        out.append("HG_TOSS_FOREIGN_BILLING_* is not configured: international cards must be registered on the foreign-card "
+                   f"자동결제 MID {EXPECTED_LIVE_MIDS['foreign']} (USD) with Hangyul's card form (해외카드 빌링 개발 가이드 p.1–2).")
+    if any(m.key == "foreign_checkout" and (m.mid or m.secret_key) for m in merchants(s)):
+        out.append("HG_TOSS_FOREIGN_CHECKOUT_* configures the retired one-time window rail: the foreign-card guide has no "
+                   "window (\"빌링결제창 사용 불가\"); remove it.")
+    for kind, want in ((TOSS_PAY, "TOSSPAY"), (NAVER_PAY, "NAVERPAY")):
+        req = _BILLING_AUTH.get(kind, {})
+        if req != {"method": "CARD", "flowMode": "DIRECT", "easyPay": want}:
+            out.append(f"{kind}: requestBillingAuth must be method CARD, flowMode DIRECT, easyPay {want}.")
+    if _BILLING_AUTH.get(DOMESTIC_CARD) != {"method": "CARD"}:
+        out.append("DOMESTIC_CARD: requestBillingAuth must be the plain card registration (method CARD).")
+    return out
 
 
 def production_violations(s: Settings) -> list[str]:
@@ -355,6 +398,8 @@ def production_violations(s: Settings) -> list[str]:
             out.append(f"{name} uses a key that is not a live key.")
         if m.key in EXPECTED_LIVE_MIDS and m.mid != EXPECTED_LIVE_MIDS[m.key]:
             out.append(f"{name}_MID is not the contracted live MID for this merchant.")
+        if m.key in EXPECTED_CURRENCIES and m.currency != EXPECTED_CURRENCIES[m.key]:
+            out.append(f"{name}_CURRENCY must be {EXPECTED_CURRENCIES[m.key]} (the MID's contracted currency).")
         if m.rail == RAIL_CHECKOUT and m.mid in EXPECTED_LIVE_MIDS.values():
             out.append(f"{name}_MID is a 자동결제 (billing) MID; the one-time window needs its own merchant configuration.")
         if not m.security_key:
@@ -453,11 +498,14 @@ class CardInput:
     number: str            # digits only
     expiry_month: str      # MM
     expiry_year: str       # YY
-    identity: str | None   # YYMMDD date of birth (Toss ``customerIdentityNumber``), when given
-    password2: str | None  # first two digits of the card PIN (Korean-issued cards only), when given
+
+    # Nothing else. 해외카드 빌링 개발 가이드 p.2: "해외발급 카드 — 카드번호 + 유효기간" (the date of birth is the
+    # domestic-card row), and its parameter list (p.3) names customerKey, cardNumber, cardExpirationYear/Month as the only
+    # required fields. The sample request on p.2 also carries cardPassword / customerIdentityNumber; the guide's own table
+    # and parameter list are the requirement, so those Korean-card credentials are never collected or sent.
 
     def __repr__(self) -> str:  # noqa: D105
-        return f"CardInput(number=<redacted {len(self.number)} digits>, exp=**/**, identity=<redacted>)"
+        return f"CardInput(number=<redacted {len(self.number)} digits>, exp=**/**)"
 
     __str__ = __repr__
 
@@ -488,6 +536,9 @@ class Charge:
     receipt_url: str | None
     failure_code: str | None
     raw: dict
+    mid: str | None = None       # the merchant Toss says took it
+    version: str | None = None   # the Payment object's API version
+    funding: str | None = None   # CARD / MONEY (easy pays), None when not told
 
     @property
     def paid(self) -> bool:
@@ -499,8 +550,17 @@ _MAJOR_UNIT = {"KRW", "JPY", "VND"}
 
 
 def to_provider_amount(amount_minor: int, currency: str) -> float | int:
+    """The order's figure in the unit Toss reads for the merchant's currency.
+
+    KRW is whole won. USD is dollars: the foreign-card guide's billing sample (p.4–5) charges ``"amount": 100`` on a USD
+    merchant and gets back ``"currency": "USD", "totalAmount": 100`` — the amount is in the currency's major unit. A
+    whole-dollar price goes out as an integer (``179``, never ``179.0`` and never ``17900``); cents, if a price ever has
+    them, as two decimals.
+    """
     if currency.upper() in _MAJOR_UNIT:
         return amount_minor
+    if amount_minor % 100 == 0:
+        return amount_minor // 100
     return round(amount_minor / 100, 2)
 
 
@@ -521,6 +581,43 @@ def _last4(masked: str | None) -> str | None:
 def _brand(masked: str | None) -> str | None:
     """The network, from the first digit of the provider's masked echo. Nothing more is inferable."""
     return {"4": "Visa", "5": "Mastercard", "3": "Amex/JCB", "6": "Discover/UnionPay", "9": "Local"}.get((masked or " ")[0])
+
+
+#: What Toss names each easy pay in ``easyPay.provider``: the Korean name in the guides' samples (네이버페이 빌링 p.5,
+#: 토스페이 빌링 p.3), the code in the SDK's vocabulary. Either is accepted; anything else is another wallet.
+EASY_PAY_PROVIDER_NAMES = {TOSS_PAY: frozenset({"토스페이", "TOSSPAY"}), NAVER_PAY: frozenset({"네이버페이", "NAVERPAY"})}
+
+#: Both easy-pay guides: "자동결제(빌링)는 API 버전 2024-06-01 에서 지원됩니다", and the Payment object's ``version`` "항상
+#: 2024-06-01". The version is the merchant's setting in Toss's developer centre (not a request header), so it is checked on
+#: every answer that carries one.
+EASY_PAY_API_VERSION = "2024-06-01"
+
+
+def issued_problem(body: dict, *, customer_key: str, mid: str | None, kind: str | None) -> str | None:
+    """Why a Billing object must not be kept, or ``None``. Fail closed: a missing customerKey is not a match."""
+    if body.get("customerKey") != customer_key:
+        return "NOT_MATCHES_CUSTOMER_KEY"
+    if mid and body.get("mId") and body["mId"] != mid:
+        return "NOT_MATCHES_MID"
+    if kind in EASY_PAY_PROVIDER_NAMES:
+        easy = body.get("easyPay") if isinstance(body.get("easyPay"), dict) else {}
+        if str(easy.get("provider") or "").strip().upper() not in {n.upper() for n in EASY_PAY_PROVIDER_NAMES[kind]}:
+            return "NOT_MATCHES_EASY_PAY"
+    elif kind is not None and not (body.get("card") or body.get("cardNumber")):
+        # A card registration (domestic hosted window or the international card form) always echoes the masked card.
+        return "NO_CARD_IN_RESPONSE"
+    return None
+
+
+def funding_of(body: dict) -> str | None:
+    """What actually paid an easy-pay charge: ``CARD`` when a card object is present, ``MONEY`` when ``card`` is null and
+    ``easyPay.amount`` carries the paid amount (네이버페이 빌링 p.11 "카드 vs 머니 응답 차이 요약"; 토스페이 빌링 p.5 통장)."""
+    if body.get("card"):
+        return "CARD"
+    easy = body.get("easyPay") if isinstance(body.get("easyPay"), dict) else None
+    if easy and (easy.get("amount") or 0) > 0:
+        return "MONEY"
+    return None
 
 
 # --------------------------------------------------------------------------------------------- the client
@@ -574,20 +671,32 @@ class BillingClient:
         return body
 
     # -- 1 · billing key from the hosted registration ------------------------------------------
-    def issue(self, *, auth_key: str, customer_key: str) -> IssuedKey:
-        """``POST /v1/billing/authorizations/issue`` — exchange the one-time ``authKey`` for a billing key."""
+    def issue(self, *, auth_key: str, customer_key: str, kind: str | None = None) -> IssuedKey:
+        """``POST /v1/billing/authorizations/issue`` — exchange the one-time ``authKey`` for a billing key.
+
+        Body ``{authKey, customerKey}`` (네이버페이 빌링 p.4, 토스페이 빌링 p.2). For an easy pay the Billing object has
+        ``method: "간편결제"``, ``card: null`` and ``easyPay.provider`` (네이버페이 빌링 p.5–6, 토스페이 빌링 p.3): no card
+        object is required, and whether a Naver Pay key is card- or money-backed cannot be told from it ("빌링키 발급
+        응답만으로는 카드/머니를 구분할 수 없습니다. MID 설정으로 판단하세요").
+        """
         body = self._ok(self._request("POST", "/v1/billing/authorizations/issue",
                                       json={"authKey": auth_key, "customerKey": customer_key},
                                       timeout=APPROVAL_TIMEOUT), "The payment method could not be registered.")
-        return self._issued(body, customer_key)
+        return self._issued(body, customer_key, kind)
 
-    @staticmethod
-    def _issued(body: dict, customer_key: str) -> IssuedKey:
+    def _issued(self, body: dict, customer_key: str, kind: str | None = None) -> IssuedKey:
+        """Check a Billing object before anything is kept. Every refusal here happens *after* Toss issued a key, so the
+        key is deleted at Toss again (best effort) — a credential this server will not keep must not stay chargeable."""
         key = body.get("billingKey")
         if not key:
             raise ProviderError("NO_BILLING_KEY", "The provider did not return a payment-method credential.")
-        if body.get("customerKey") and body["customerKey"] != customer_key:
-            raise ProviderError("NOT_MATCHES_CUSTOMER_KEY", "The registration does not belong to this customer.")
+        problem = issued_problem(body, customer_key=customer_key, mid=self.merchant.mid, kind=kind)
+        if problem:
+            try:
+                self.revoke(billing_key=key)
+            except ProviderError:
+                pass
+            raise ProviderError(problem, "The registration could not be verified.")
         card = body.get("card") or {}
         masked = card.get("number") or body.get("cardNumber")
         easy = body.get("easyPay") if isinstance(body.get("easyPay"), dict) else {}
@@ -615,10 +724,6 @@ class BillingClient:
             "cardExpirationYear": card.expiry_year,
             "cardExpirationMonth": card.expiry_month,
         }
-        if card.identity:
-            body["customerIdentityNumber"] = card.identity
-        if card.password2:
-            body["cardPassword"] = card.password2
         if customer_email:
             body["customerEmail"] = customer_email[:100]
         if customer_name:
@@ -627,7 +732,7 @@ class BillingClient:
             r = self._request("POST", "/v1/billing/authorizations/card", json=body, timeout=APPROVAL_TIMEOUT)
         finally:
             body.clear()  # the request dict held the card; it does not outlive the call
-        return self._issued(self._ok(r, "The card could not be registered."), customer_key)
+        return self._issued(self._ok(r, "The card could not be registered."), customer_key, FOREIGN_CARD)
 
     # -- 2 · one charge ------------------------------------------------------------------------
     def charge(self, *, billing_key: str, customer_key: str, provider_order_id: str, amount_minor: int,
@@ -636,9 +741,9 @@ class BillingClient:
         """``POST /v1/billing/{billingKey}`` — charge the order amount once.
 
         The merchant settles exactly one currency, so a currency that is not the merchant's is refused
-        here rather than sent: Toss would either reject it or, worse, read the number in its own unit.
-        ``currency`` is put on the wire only for a non-KRW (multi-currency) merchant; the KRW contracts
-        take a bare ``amount``.
+        here rather than sent. ``currency`` is never put on the wire: "빌링키로 결제 요청을 할 경우, 통화(currency) 값은
+        별도로 입력하지 않으며, 요청에 사용된 MID에 계약된 통화로 자동 처리됩니다 … 통화가 다른 경우에도 시스템상 별도의
+        경고 없이 결제가 진행될 수 있으므로" (해외카드 빌링 개발 가이드 p.4). The guard above is that warning, in code.
         """
         if currency.upper() != self.merchant.currency:
             raise ProviderError("CURRENCY_MISMATCH", "This payment method cannot be charged in the order's currency.")
@@ -648,8 +753,6 @@ class BillingClient:
             "orderId": provider_order_id,
             "orderName": order_name[:100],
         }
-        if currency.upper() != "KRW":
-            body["currency"] = currency.upper()
         if customer_email:
             body["customerEmail"] = customer_email[:100]
         if customer_name:
@@ -717,11 +820,12 @@ class BillingClient:
         This method does not decide how much. The amount is the caller's, and the caller gets it from a
         person: Hangyul has no approved refund schedule and a payment adapter is no place to invent one.
         """
+        if currency.upper() != self.merchant.currency:
+            raise ProviderError("CURRENCY_MISMATCH", "This payment cannot be refunded in that currency.")
         body: dict = {"cancelReason": reason[:200]}
         if amount_minor is not None:
+            # The MID's contracted currency applies, as for the charge: only the figure is sent.
             body["cancelAmount"] = to_provider_amount(amount_minor, currency)
-            if currency.upper() != "KRW":
-                body["currency"] = currency.upper()
         r = self._request("POST", f"/v1/payments/{payment_key}/cancel", json=body, idempotency_key=idempotency_key)
         return self._charge(self._ok(r, "The refund was not accepted."))
 
@@ -743,6 +847,7 @@ class BillingClient:
             receipt_url=(body.get("receipt") or {}).get("url") if isinstance(body.get("receipt"), dict) else None,
             failure_code=str(fail.get("code")) if fail.get("code") else None,
             raw={**sanitize(body), "mId": body.get("mId")},
+            mid=body.get("mId"), version=body.get("version"), funding=funding_of(body),
         )
 
 
@@ -777,6 +882,7 @@ FAILURE_CATEGORIES = {
     "PAY_PROCESS_ABORTED": "AUTH_FAILED", "INVALID_AUTHORIZE_AUTH": "AUTH_FAILED", "EXPIRED_AUTH_KEY": "AUTH_FAILED",
     "INVALID_AUTH_KEY": "AUTH_FAILED", "NOT_FOUND_AUTH_KEY": "AUTH_FAILED", "REGISTRATION_EXPIRED": "AUTH_FAILED",
     "NO_BILLING_KEY": "KEY_ISSUE_FAILED", "NOT_MATCHES_CUSTOMER_KEY": "KEY_ISSUE_FAILED",
+    "NOT_MATCHES_MID": "KEY_ISSUE_FAILED", "NOT_MATCHES_EASY_PAY": "KEY_ISSUE_FAILED", "NO_CARD_IN_RESPONSE": "KEY_ISSUE_FAILED",
     "INVALID_BILL_KEY_REQUEST": "KEY_ISSUE_FAILED", "NOT_REGISTERED_BUSINESS": "METHOD_UNAVAILABLE",
     # capability / contract
     "NOT_SUPPORTED_METHOD": "METHOD_UNAVAILABLE", "NOT_SUPPORTED_CARD_TYPE": "METHOD_UNAVAILABLE",

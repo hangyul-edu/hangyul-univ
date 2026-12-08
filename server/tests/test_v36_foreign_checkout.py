@@ -234,12 +234,17 @@ def test_a_confirm_that_never_reached_toss_is_resent_with_the_same_key(client, t
     # Toss holds the window's authentication and no approval.
     toss.payments[poid] = toss.charge_of(provider_order_id=poid, amount_minor=USD_BASIC, currency="USD", status="IN_PROGRESS")
     toss.confirm_error = None
-    assert billing_api.reconcile_all(db) == 0                    # the sweep waits until a confirm could no longer be in flight
+    # The sweep is global; other tests may leave their own unresolved orders, so this one is judged by its own order.
+    billing_api.reconcile_all(db)                                # the sweep waits until a confirm could no longer be in flight
+    db.expire_all()
+    assert db.get(Order, uuid.UUID(order["order_id"])).payment_state == "CHARGING" and len(toss.confirms) == 1
     pay = _attempts(db, order["order_id"])[0]
     _age(db, pay.id, billing_api.IN_FLIGHT_SECONDS + 5)
     db.query(Order).filter(Order.id == uuid.UUID(order["order_id"])).update({"updated_at": pay.created_at})
     db.commit()
-    assert billing_api.reconcile_all(db) == 1
+    billing_api.reconcile_all(db)
+    db.expire_all()
+    assert db.get(Order, uuid.UUID(order["order_id"])).status.value == "PAID"
     assert [c["idempotency_key"] for c in toss.confirms] == [f"hg-confirm-{poid}"] * 2 and len(toss.approvals) == 1
     assert _engagements(db, _uid(db, student["email"])) == 1
 
@@ -358,27 +363,26 @@ def test_the_foreign_rail_is_not_offered_live_until_verified(toss, monkeypatch):
     assert av().available and billing_svc.availability("DOMESTIC_CARD").reason in ("ENCRYPTION_NOT_CONFIGURED", "MODE_MISMATCH")
 
 
-def test_the_release_gate_holds_the_foreign_record_to_the_configured_one_time_mid(toss, monkeypatch, tmp_path):
+def test_the_release_gate_refuses_the_retired_window_rail_for_international_cards(toss, monkeypatch, tmp_path):
+    """Since the owner-supplied foreign-card guide (docs/해외카드_빌링 개발 가이드.pdf, read 2026-12-08: "빌링결제창 사용
+    불가", currency-specific 자동결제 MID, merchant card form), the one-time window is not a launchable rail: a window
+    merchant in the configuration, or a CHECKOUT evidence record, fails the gate. The window code stays dormant."""
     import sys
     from pathlib import Path
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
     import payment_release_gate as gate
 
-    # The committed record is for the card-form billing merchant (bill_talkoab1); a window deployment keeps its own.
+    s = get_settings()
+    assert any("retired one-time window" in p for p in billing_svc.architecture_violations(s))
     records = json.loads(gate.EVIDENCE.read_text())
-    records["methods"]["FOREIGN_CARD"] = {"rail": "CHECKOUT", "mid": None, "currency": "USD", "charge_verified_on": None,
-                                          "charge_order_ref": None, "entitlement_verified_on": None, "refund_verified_on": None}
+    records["methods"]["FOREIGN_CARD"] = {"rail": "CHECKOUT", "mid": "hgforeignusd", "currency": "USD"}
     evidence = tmp_path / "live-capabilities.json"
     evidence.write_text(json.dumps(records))
     monkeypatch.setattr(gate, "EVIDENCE", evidence)
-    s = get_settings()
-    problems = gate.evidence_problems(["FOREIGN_CARD"], billing_svc, s)
-    assert any("FOREIGN_CARD: the capability record is not for the configured MID" in p for p in problems)
-    assert any("FOREIGN_CARD is VERIFIED without recorded live evidence" in p for p in problems)
-    assert not any("registration_verified_on" in p for p in problems if p.startswith("FOREIGN_CARD"))
-    assert gate.evidence_problems([], billing_svc, s) == []
-    assert gate.rail_problems(run_tests=False) == []
+    problems = gate.evidence_problems([], billing_svc, s)
+    assert any("FOREIGN_CARD: the capability record is not for the guide's rail (BILLING_KEY / CARD_FORM)" in p for p in problems)
+    assert any("FOREIGN_CARD: the capability record is not for the contracted MID" in p for p in problems)
 
 
 def test_unavailable_window_is_refused_before_anything_opens(client, toss, student, db, monkeypatch):

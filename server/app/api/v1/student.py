@@ -775,6 +775,9 @@ def _checkout_rail(db: Session, p: Principal, body: CheckoutIn) -> tuple[str | N
 
 @router.post("/orders", tags=["services"], status_code=201)
 def checkout(body: CheckoutIn, request: Request, p: Principal = Depends(require_student), db: Session = Depends(get_db)):
+    from app.services import billing as _billing
+
+    _billing.internal_tester_scope(p.user.email)
     prod = db.scalar(select(ServiceProduct).where(ServiceProduct.code == body.product_code, ServiceProduct.is_active.is_(True)))
     if not prod:
         raise HTTPException(404, "Service not found")

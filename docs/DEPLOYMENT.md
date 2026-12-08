@@ -183,13 +183,15 @@ The same generator holds the `/api` rewrite target (`API_ORIGIN`), which current
 8. Payments (after 1–4, on the production host only): run migrations to `v36fcheckout01`; install the two live Toss
    billing merchants (`HG_TOSS_{DOMESTIC,EASYPAY}_BILLING_{MID,CLIENT_KEY,SECRET_KEY,SECURITY_KEY,CURRENCY}`) and the
    international-card billing merchant (`HG_TOSS_FOREIGN_BILLING_{MID,SECRET_KEY,SECURITY_KEY,CURRENCY}`, MID
-   `bill_talkoab1`, USD; card form, no client key needed) — or, only if that one is not installed, the one-time window
-   merchant (`HG_TOSS_FOREIGN_CHECKOUT_{MID,CLIENT_KEY,SECRET_KEY,SECURITY_KEY,CURRENCY}`, a USD MID that is not a
-   `bill_*` MID); `*_FILE` secret mounts work for every key,
+   `bill_talkoab1`, USD; card form, no client key needed). Do **not** configure `HG_TOSS_FOREIGN_CHECKOUT_*`: the
+   one-time window is not part of the contracted architecture (owner-supplied guides in `docs/`, 2026-12-08) and the
+   release gate refuses it. `*_FILE` secret mounts work for every key,
    `HG_PAYMENT_TOKEN_ENCRYPTION_KEY`, `HG_PAYMENT_PROVIDER=toss`, `HG_TOSS_ENV=live`,
    `HG_TOSS_RETURN_ORIGIN=https://app.univ.talkhangyul.com` into the host's secret store (never a Vercel variable, never
    a file in the tree); register `https://<api-origin>/api/v1/payments/webhooks/toss` in each Toss merchant console;
-   `npm run payments:probe`; one controlled live transaction per method, then `HG_TOSS_CAPABILITY_<METHOD>=VERIFIED`;
+   `npm run payments:probe`; one controlled live transaction per method by a staff account listed in
+   `HG_TOSS_INTERNAL_TESTER_EMAILS` (only those accounts see an UNVERIFIED live method), then
+   `HG_TOSS_CAPABILITY_<METHOD>=VERIFIED` and remove the address;
    `HG_LIVE_PAYMENT_ENABLED=true`; `npm run release:payment-gate` must pass. Full procedure and current results:
    [`payments/BILLING.md`](payments/BILLING.md). **Do not put live payment secrets on the tunnelled development machine.**
 

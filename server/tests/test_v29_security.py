@@ -195,7 +195,8 @@ def test_payment_idempotency_key_is_sent_with_every_billing_charge(monkeypatch):
         assert r.paid and r.amount_minor == 1000
     assert [s[2] for s in seen] == ["hg-charge-order-1-1", "hg-charge-order-1-1", "hg-charge-order-1-2"]
     assert all(s[0] == "POST" and s[1] == "https://api.example/v1/billing/cred" for s in seen)
-    assert seen[0][3]["amount"] == 10.0 and seen[0][3]["currency"] == "USD"  # cents → the provider's major unit
+    # cents → the provider's major unit; no `currency`: the MID's contracted currency applies (해외카드 빌링 가이드 p.4)
+    assert seen[0][3]["amount"] == 10 and "currency" not in seen[0][3]
     # A KRW merchant sends a bare whole-won amount and refuses another currency before the network.
     krw = billing.BillingClient(billing.Merchant(key="domestic", mid="K", client_key="test_ck_x", secret_key="test_sk_x",
                                                  security_key=None, currency="KRW"), api_base="https://api.example")

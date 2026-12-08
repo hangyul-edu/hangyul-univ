@@ -20,8 +20,9 @@ The **university makes the final admission decision**; the immigration authority
 non-production host when that host is up (it was offline for part of the 2026-11-22 production check, then back) that now serves the one catalogue (425 universities, 469 programmes, `READY`), and the product code
 passed an exhaustive rendered audit on 2026-11-21 (§5, §8). It is **not ready for a public launch**: there is no durable
 production API host, **no live payment method is verified and no production payment host exists** (the
-billing-key rail is built and tested, but cannot charge real money yet; three of four methods are blocked by the Toss
-contract), Turnstile is off on the connected API, legal identity fields and counsel review are open, no language has
+billing-key rail is built, tested and — since 2026-12-08 — checked clause by clause against the owner-supplied Toss guides
+in `docs/` ([`qa/payments/guide-compliance.md`](qa/payments/guide-compliance.md)); it cannot charge real money until a
+production payment host exists and each method has one controlled live transaction), Turnstile is off on the connected API, legal identity fields and counsel review are open, no language has
 been reviewed by a human, and iOS is not built. See §9.
 
 | Product | Domain | Code | State |
@@ -574,7 +575,7 @@ Full list with owners: [ROADMAP.md](ROADMAP.md).
 |---|---|---|
 | 1 | No durable production API host: `/api` reaches a server reporting `HG_ENV=development` through an ngrok tunnel; `api.univ.talkhangyul.com` fails TLS (both measured 2026-11-28) | Infrastructure |
 | 3 | ~~Design Preview flag ON~~ — **off since 2026-11-28**; `release:preview-gate -- --launch --bundles off` passes | Done |
-| 4 | Live payments (2026-11-29): four methods implemented with KRW and USD price lists; **nothing live**. No live credentials and no production payment host are reachable; no real charge was made. International card: Toss documents no foreign-card billing. `release:payment-gate` FAILs on configuration only. Refund schedule, upgrade rule and KRW add-on prices undecided — [`payments/BILLING.md`](payments/BILLING.md) §6–7 | Owner / Toss |
+| 4 | Live payments (2026-11-29): four methods implemented with KRW and USD price lists; **nothing live**. No live credentials and no production payment host are reachable; no real charge was made. International card: *(superseded 2026-12-08)* the contracted foreign-card guide (`docs/해외카드_빌링 개발 가이드.pdf`) documents foreign-issued card billing on a USD MID with Hangyul's card form; the code now follows it (number + expiry only, no `currency` on the approval) — [`qa/payments/guide-compliance.md`](qa/payments/guide-compliance.md). `release:payment-gate` FAILs on configuration only. Refund schedule, upgrade rule and KRW add-on prices undecided — [`payments/BILLING.md`](payments/BILLING.md) §6–7 | Owner / Toss |
 | 5 | Identity: **Turnstile is not configured on the connected API** (`/auth/signup/config` → `captcha.required: false`, 2026-11-28), so sign-up has no bot protection. Live SendGrid/Twilio delivery, and a real undelivered SMS reaching the customer, were not verified (they need a real recipient on the owner's host). The 2026-12-03 server changes (status endpoint, normalised refusals) take effect only once the owner's API host pulls and restarts | Owner |
 | 6 | Legal: ten company identity fields, counsel review, retention periods | Owner / counsel |
 | 7 | Independent penetration test | Owner |

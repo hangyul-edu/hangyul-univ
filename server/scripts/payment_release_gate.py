@@ -1,5 +1,8 @@
-"""PUBLIC LAUNCH gate for payments. Exits non-zero unless real charging (billing-key rail and, for international cards,
-the one-time window rail) is correctly switched on.
+"""PUBLIC LAUNCH gate for payments. Exits non-zero unless real charging is correctly switched on, on the architecture the
+owner-supplied Toss guides in docs/ describe: every method — Korean card, international card, Toss Pay, Naver Pay — is a
+billing key charged once per purchase; the international card is registered from Hangyul's card form on the USD
+foreign-card MID (docs/해외카드_빌링 개발 가이드.pdf), Toss Pay / Naver Pay in their own window (`requestBillingAuth`,
+CARD + DIRECT + TOSSPAY / NAVERPAY, API version 2024-06-01 — docs/토스페이_빌링.pdf, docs/네이버페이_빌링(카드_머니).pdf).
 
     HG_ENV=production .venv/bin/python scripts/payment_release_gate.py [--bundles ../apps/student-web/dist …]
 
@@ -19,8 +22,12 @@ Fails when:
   * the web apps' `/api` rewrite points at a tunnel or a laptop (that is where the charge would be made);
   * the USD/KRW catalogue, the generated JSON and the KRW migration disagree, or a price is not a positive integer;
   * a merchant settles a currency the plans are not sold in (nothing could ever be bought with it);
-  * a VERIFIED method has no complete evidence record in docs/payments/live-capabilities.json, or a record names
-    another MID (for the international card: the configured HG_TOSS_FOREIGN_CHECKOUT_MID) or currency;
+  * the configuration departs from the guides' architecture (`billing.architecture_violations`): no foreign-card
+    자동결제 merchant, a one-time window merchant still configured, an easy-pay registration that is not DIRECT + its own
+    easyPay code, a merchant currency that is not its MID's contracted one;
+  * a VERIFIED method has no complete evidence record in docs/payments/live-capabilities.json (registration, charge,
+    order reference, entitlement, commit; for an easy pay also API version 2024-06-01), or a record names another MID,
+    rail or currency;
   * a safety property of either rail is missing from the source or from the test suite (billing-key sealing, durable
     CHARGING before the call, idempotency keys, purchase serialisation, unknown-outcome lookup, entitlement only
     after DONE, international cards only in the window, return-URL amount check, refund, webhook). `--tests` also
@@ -84,6 +91,24 @@ RAIL_SOURCE = (
     ("the card form never echoes its input in a validation error", "app/api/v1/billing.py",
      r"def register_card\(payload: Any = Body"),
     ("failed card registrations are capped per student", "app/api/v1/billing.py", r"CARD_FORM_MAX_FAILURES_PER_HOUR"),
+    # the owner-supplied guides (docs/*.pdf), clause by clause — docs/qa/payments/guide-compliance.md
+    ("foreign card form takes card number + expiry only (해외카드 p.2)", "app/api/v1/billing.py",
+     r'_CARD_FIELDS = frozenset\(\{"kind", "order_id", "card_number", "expiry_month", "expiry_year"\}\)'),
+    ("the billing approval sends no currency: the MID decides it (해외카드 p.4)", "app/services/billing.py",
+     r'def charge\((?:(?!body\["currency"\])[\s\S]){0,2400}?"/v1/billing/\{billing_key\}"'),
+    ("Toss Pay registers with CARD + DIRECT + TOSSPAY (토스페이 p.1–2)", "app/services/billing.py",
+     r'TOSS_PAY: \{"method": "CARD", "flowMode": "DIRECT", "easyPay": "TOSSPAY"\}'),
+    ("Naver Pay registers with CARD + DIRECT + NAVERPAY (네이버페이 p.2–3)", "app/services/billing.py",
+     r'NAVER_PAY: \{"method": "CARD", "flowMode": "DIRECT", "easyPay": "NAVERPAY"\}'),
+    ("the success URL's customerKey is compared with the student's (both easy-pay guides §2)", "app/api/v1/billing.py",
+     r"if body\.customer_key != ck:"),
+    ("an issued Billing object is checked: customerKey, MID, easy-pay provider", "app/services/billing.py",
+     r'def issued_problem[\s\S]+?NOT_MATCHES_CUSTOMER_KEY[\s\S]+?NOT_MATCHES_MID[\s\S]+?NOT_MATCHES_EASY_PAY'),
+    ("an easy-pay Billing object needs no card (card: null)", "app/services/billing.py", r"card = body\.get\(\"card\"\) or \{\}"),
+    ("easy-pay answers are held to API version 2024-06-01", "app/services/billing.py", r'EASY_PAY_API_VERSION = "2024-06-01"'),
+    ("card- and money-funded easy-pay payments are both read (네이버페이 p.11)", "app/services/billing.py", r"def funding_of"),
+    ("a provider payment must be this attempt's orderId on its MID", "app/api/v1/billing.py",
+     r"charge\.provider_order_id == pay\.provider_order_id"),
 )
 RAIL_TESTS = {
     "tests/test_v33_billing.py": (
@@ -105,6 +130,19 @@ RAIL_TESTS = {
         "test_a_webhook_replay_only_prompts_a_lookup",
         "test_a_fail_return_shows_a_category_and_keeps_the_raw_code_internal",
         "test_the_foreign_rail_is_not_offered_live_until_verified"),
+    "tests/test_v38_guide_compliance.py": (
+        "test_foreign_card_registers_with_number_and_expiry_only",
+        "test_foreign_card_refuses_korean_card_credentials",
+        "test_billing_approval_sends_no_currency_and_whole_dollars",
+        "test_usd_prices_are_never_sent_in_cents",
+        "test_easy_pay_registration_is_direct_with_its_own_wallet",
+        "test_easy_pay_billing_object_without_card_is_accepted",
+        "test_a_billing_object_for_another_customer_mid_or_wallet_is_refused_and_revoked",
+        "test_naver_pay_money_payment_with_null_card_pays_once",
+        "test_a_payment_for_another_order_id_or_mid_is_not_accepted",
+        "test_easy_pay_payment_in_another_api_version_is_reported",
+        "test_merchant_routing_is_server_side_and_currency_checked",
+        "test_the_release_gate_holds_the_guide_architecture"),
     "tests/test_v37_foreign_card_billing.py": (
         "test_an_international_card_is_registered_from_the_card_form_and_charged_once",
         "test_the_card_never_reaches_a_log_a_response_or_the_database",
@@ -150,6 +188,13 @@ def rail_problems(run_tests: bool) -> list[str]:
     return out
 
 
+#: The rail and registration each method has on the contracted architecture — never what this shell happens to configure.
+GUIDE_RAILS = {"DOMESTIC_CARD": ("BILLING_KEY", "HOSTED"), "FOREIGN_CARD": ("BILLING_KEY", "CARD_FORM"),
+               "TOSS_PAY": ("BILLING_KEY", "HOSTED"), "NAVER_PAY": ("BILLING_KEY", "HOSTED")}
+EVIDENCE_FIELDS = ("environment", "registration_verified_on", "charge_verified_on", "charge_order_ref",
+                   "entitlement_verified_on", "commit")
+
+
 def evidence_problems(verified: list[str], billing, s=None) -> list[str]:
     path = EVIDENCE
     if not path.is_file():
@@ -158,20 +203,22 @@ def evidence_problems(verified: list[str], billing, s=None) -> list[str]:
     out = []
     for k in billing.METHOD_KINDS:
         rec = records.get(k) or {}
-        key = billing._merchant_key_for_kind(k, s)  # noqa: SLF001
-        rail = billing.rail_of(k, s)
-        if rec.get("rail", billing.RAIL_BILLING_KEY) != rail:
-            out.append(f"{k}: the capability record is for another payment rail (expected {rail}).")
-        expected_mid = billing.EXPECTED_LIVE_MIDS.get(key)
-        if expected_mid is not None and rec.get("mid") != expected_mid:
+        rail, registration = GUIDE_RAILS[k]
+        if rec.get("rail") != rail or rec.get("registration") != registration:
+            out.append(f"{k}: the capability record is not for the guide's rail ({rail} / {registration}).")
+        key = billing._KIND_MERCHANT[k][0]  # noqa: SLF001 - the contracted merchant, not this shell's fallback
+        if rec.get("mid") != billing.EXPECTED_LIVE_MIDS.get(key):
             out.append(f"{k}: the capability record is not for the contracted MID.")
-        if expected_mid is None and k in verified and (not rec.get("mid") or rec.get("mid") != billing.merchant(key, s).mid):
-            out.append(f"{k}: the capability record is not for the configured MID ({billing.merchant(key, s).env_name}_MID).")
-        # The one-time window has no registration step: its evidence is the confirmed payment.
-        fields = ("registration_verified_on",) if rail == billing.RAIL_BILLING_KEY else ()
-        missing = [f for f in (*fields, "charge_verified_on", "charge_order_ref", "entitlement_verified_on") if not rec.get(f)]
-        if k in verified and missing:
-            out.append(f"{k} is VERIFIED without recorded live evidence ({', '.join(missing)}).")
+        if rec.get("currency") != billing.EXPECTED_CURRENCIES.get(key):
+            out.append(f"{k}: the capability record is not in the MID's contracted currency.")
+        if k in verified:
+            missing = [f for f in EVIDENCE_FIELDS if not rec.get(f)]
+            if rec.get("environment") not in (None, "live"):
+                missing.append("environment=live")
+            if k in billing.EASY_PAY_KINDS and rec.get("api_version") != billing.EASY_PAY_API_VERSION:
+                missing.append(f"api_version={billing.EASY_PAY_API_VERSION}")
+            if missing:
+                out.append(f"{k} is VERIFIED without recorded live evidence ({', '.join(missing)}).")
     return out
 
 
@@ -205,14 +252,13 @@ def main() -> int:
     if not s.is_production:
         problems.append(f"HG_ENV is '{s.env}', not production.")
     problems += billing.production_violations(s)
+    problems += billing.architecture_violations(s)
     problems += catalogue_problems() + rail_problems(args.tests) + rewrite_problems()
     sold = set(json.loads((ROOT / "shared/plans.json").read_text())["currencies"])
     for m in billing.merchants(s):
         if m.configured and m.currency not in sold:
             problems.append(f"the {m.key} merchant settles {m.currency}, which no plan is sold in.")
     for key, mid in billing.EXPECTED_LIVE_MIDS.items():
-        if key == "foreign" and billing.foreign_merchant_key(s) != "foreign":
-            continue  # this deployment takes international cards in the one-time window
         if billing.merchant(key, s).mid != mid:
             problems.append(f"expected live MID {mid} ({key}) is not configured.")
     if not s.live_payment_enabled:

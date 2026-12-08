@@ -239,6 +239,7 @@ def payment_options(request: Request, order_id: uuid.UUID | None = None, currenc
 
     ``order_id`` (or, before an order exists, ``currency``) narrows the answer to what can pay that amount.
     """
+    billing_svc.internal_tester_scope(p.user.email)
     s = get_settings()
     currency = currency.upper()[:3] if currency else None
     order_out = None
@@ -274,6 +275,7 @@ def payment_options(request: Request, order_id: uuid.UUID | None = None, currenc
 @router.get("/payment-methods")
 def my_payment_methods(p: Principal = Depends(require_student), db: Session = Depends(get_db)):
     """The saved payment methods. The credential is not in this response and has no endpoint that returns it."""
+    billing_svc.internal_tester_scope(p.user.email)
     return {"items": [method_payload(m) for m in _saved_methods(db, p.id)]}
 
 
@@ -295,6 +297,7 @@ def start_registration(body: RegistrationIn, p: Principal = Depends(require_stud
     Returns what the browser needs to open that window — the SDK URL, this merchant's **client** key, the
     customer key and the two return URLs — and nothing else. No card field exists on Hangyul's side.
     """
+    billing_svc.internal_tester_scope(p.user.email)
     s = get_settings()
     if billing_svc.rail_of(body.kind) == billing_svc.RAIL_CHECKOUT:
         # On a deployment without a foreign billing merchant, an international card pays once in Toss's window.
@@ -382,6 +385,7 @@ def complete_registration(registration_id: uuid.UUID, body: RegistrationComplete
     **This charges nothing and activates nothing.** The order (if any) moves to BILLING_KEY_READY and waits
     for the student to confirm the one-time amount.
     """
+    billing_svc.internal_tester_scope(p.user.email)
     reg = _registration(db, registration_id, p.id)
     if reg.status == "COMPLETED" and reg.payment_method_id:
         # A reload of the return URL: the answer is the method that was saved, not a second issuance.
@@ -410,7 +414,7 @@ def complete_registration(registration_id: uuid.UUID, body: RegistrationComplete
         raise _refuse(503, "METHOD_UNAVAILABLE", "This payment method is not available.", reason=av.reason)
     merchant = billing_svc.merchant_for_kind(reg.kind)
     try:
-        issued = billing_svc.BillingClient(merchant).issue(auth_key=body.auth_key, customer_key=ck)
+        issued = billing_svc.BillingClient(merchant).issue(auth_key=body.auth_key, customer_key=ck, kind=reg.kind)
     except NotConfigured:
         _close_registration(db, reg, "FAILED", "NOT_CONFIGURED")
         db.commit()
@@ -504,7 +508,9 @@ def _store_issued(db: Session, p: Principal, reg: PaymentMethodRegistration, mer
 #: stolen list tried number by number) is the attack this endpoint invites; the per-request limiter is the other bound.
 CARD_FORM_MAX_FAILURES_PER_HOUR = 5
 
-_CARD_FIELDS = frozenset({"kind", "order_id", "card_number", "expiry_month", "expiry_year", "birth_date", "card_password"})
+#: 해외카드 빌링 개발 가이드 p.2: a foreign-issued card registers with "카드번호 + 유효기간". A date of birth or card
+#: password is a Korean-card credential: the form does not ask for it and the server refuses a body that carries it.
+_CARD_FIELDS = frozenset({"kind", "order_id", "card_number", "expiry_month", "expiry_year"})
 
 
 def _card_invalid(field: str) -> HTTPException:
@@ -541,8 +547,9 @@ def _parse_card(payload: object) -> tuple[uuid.UUID | None, billing_svc.CardInpu
         except ValueError:
             raise _refuse(422, "CARD_DETAILS_INVALID", "Check the card details.", field="order_id") from None
     number = digits("card_number")
-    # Toss: cardNumber "최소 길이 14자, 최대 길이 16자".
-    if not 14 <= len(number) <= 16 or not billing_svc.luhn_ok(number):
+    # 해외카드 빌링 개발 가이드 p.3: cardNumber "최대 길이는 20자"; "라이브 환경에서는 전체 카드 번호가 유효해야 등록됩니다".
+    # International networks issue 13–19 digit numbers (ISO/IEC 7812); every one of them passes Luhn.
+    if not 13 <= len(number) <= 19 or not billing_svc.luhn_ok(number):
         raise _card_invalid("card_number")
     month, year = digits("expiry_month"), digits("expiry_year")
     if not month or not 1 <= int(month) <= 12:
@@ -554,16 +561,7 @@ def _parse_card(payload: object) -> tuple[uuid.UUID | None, billing_svc.CardInpu
     today = utcnow()
     if (2000 + int(year), int(month)) < (today.year, today.month):
         raise _card_invalid("expiry_year")
-    birth = digits("birth_date")
-    if len(birth) == 8:  # YYYYMMDD → YYMMDD
-        birth = birth[2:]
-    if birth and (len(birth) != 6 or not 1 <= int(birth[2:4]) <= 12 or not 1 <= int(birth[4:6]) <= 31):
-        raise _card_invalid("birth_date")
-    password = digits("card_password")
-    if password and len(password) != 2:
-        raise _card_invalid("card_password")
-    return order_id, billing_svc.CardInput(number=number, expiry_month=month.zfill(2), expiry_year=year,
-                                           identity=birth or None, password2=password or None)
+    return order_id, billing_svc.CardInput(number=number, expiry_month=month.zfill(2), expiry_year=year)
 
 
 @router.post("/payment-methods/cards", status_code=201, dependencies=[Depends(_rate_limited)])
@@ -574,6 +572,7 @@ def register_card(payload: Any = Body(...), p: Principal = Depends(require_stude
     **This charges nothing and activates nothing.** The order (if any) moves to BILLING_KEY_READY and waits for the
     student to confirm the one-time amount. The card is never stored, logged, audited or returned.
     """
+    billing_svc.internal_tester_scope(p.user.email)
     order_id, card = _parse_card(payload)
     payload.clear()  # _parse_card accepted only a dict
     kind = billing_svc.FOREIGN_CARD
@@ -641,6 +640,7 @@ class RegistrationFailIn(BaseModel):
 def fail_registration(registration_id: uuid.UUID, body: RegistrationFailIn,
                       p: Principal = Depends(require_student), db: Session = Depends(get_db)):
     """The student closed Toss's window, or it reported a failure. Nothing was registered or charged."""
+    billing_svc.internal_tester_scope(p.user.email)
     reg = _registration(db, registration_id, p.id)
     category = billing_svc.failure_category(body.code)
     if reg.status == "PENDING":
@@ -685,6 +685,7 @@ def _own_method(db: Session, method_id: uuid.UUID, user_id) -> StudentPaymentMet
 @router.delete("/payment-methods/{method_id}")
 def delete_payment_method(method_id: uuid.UUID, p: Principal = Depends(require_student), db: Session = Depends(get_db)):
     """Remove a saved payment method. After this it cannot be charged — here or at Toss."""
+    billing_svc.internal_tester_scope(p.user.email)
     m = _own_method(db, method_id, p.id)
     was_default = m.is_default
     remote = _revoke(db, m, actor=p, reason="removed_by_student")
@@ -698,6 +699,7 @@ def delete_payment_method(method_id: uuid.UUID, p: Principal = Depends(require_s
 
 @router.post("/payment-methods/{method_id}/default")
 def set_default_payment_method(method_id: uuid.UUID, p: Principal = Depends(require_student), db: Session = Depends(get_db)):
+    billing_svc.internal_tester_scope(p.user.email)
     m = _own_method(db, method_id, p.id)
     if not _chargeable(m):
         raise HTTPException(404, "Payment method not found.")
@@ -715,6 +717,9 @@ def _finish_paid(db: Session, order: Order, pay: Payment, charge: billing_svc.Ch
     from app.api.v1.student import activate_paid_order, get_profile
 
     pay.status, pay.provider_ref, pay.raw, pay.failure_code = "PAID", charge.payment_key, charge.raw, None
+    if charge.funding:
+        pay.raw = {**(pay.raw or {}), "hg_funding": charge.funding}  # CARD / MONEY, for Operations and refunds
+    _note_api_version(pay, charge)
     already = order.status == OrderStatus.PAID
     prod = db.get(ServiceProduct, order.product_id)
     user = db.get(User, order.user_id)
@@ -727,8 +732,24 @@ def _finish_paid(db: Session, order: Order, pay: Payment, charge: billing_svc.Ch
 
 
 def _matches(order: Order, pay: Payment, charge: billing_svc.Charge) -> bool:
+    """Is Toss's payment exactly this attempt: its orderId, the order's amount and currency, on the attempt's merchant?
+
+    Every field the guides' Payment object carries for this (orderId, totalAmount, currency, mId) is compared; a missing
+    orderId is not a match. A payment that fails this activates nothing and goes to a person (``_mismatch``).
+    """
     return (charge.amount_minor == order.amount_minor and charge.currency == order.currency
-            and (charge.provider_order_id in (None, pay.provider_order_id)))
+            and charge.provider_order_id == pay.provider_order_id
+            and (not charge.mid or not pay.provider_mid or charge.mid == pay.provider_mid))
+
+
+def _note_api_version(pay: Payment, charge: billing_svc.Charge) -> None:
+    """Easy-pay billing exists only on API version 2024-06-01 (both easy-pay guides, p.1). The version is the merchant's
+    setting at Toss, so an answer in another version means the merchant is misconfigured: raise it to Operations. The
+    payment itself is what it is — money that moved is never un-recorded here."""
+    if pay.method_kind in billing_svc.EASY_PAY_KINDS and charge.version and charge.version != billing_svc.EASY_PAY_API_VERSION:
+        monitoring.record("PAYMENT_ERROR", "payments.billing", f"easy-pay payment answered in API version {charge.version}",
+                          detail={"mid": pay.provider_mid, "kind": pay.method_kind, "version": charge.version,
+                                  "expected": billing_svc.EASY_PAY_API_VERSION})
 
 
 def _mismatch(db: Session, order: Order, pay: Payment, charge: billing_svc.Charge) -> None:
@@ -853,6 +874,7 @@ def pay_order(order_id: uuid.UUID, body: PayIn, p: Principal = Depends(require_s
     earlier attempt is unresolved → the method is the caller's and can pay this currency → write CHARGING
     durably → ask Toss → believe only a DONE for exactly the stored amount.
     """
+    billing_svc.internal_tester_scope(p.user.email)
     if get_settings().payment_provider != "toss":
         raise _refuse(409, "PAYMENT_UNAVAILABLE", "Payment is not available on this server.")
     lock_purchases(db, p.id)
@@ -1304,6 +1326,7 @@ def fail_checkout(attempt_id: uuid.UUID, body: CheckoutFailIn, p: Principal = De
 @router.get("/orders/{order_id}")
 def my_order(order_id: uuid.UUID, p: Principal = Depends(require_student), db: Session = Depends(get_db)):
     """One order, after asking Toss about any attempt whose outcome is unknown. The receipt screen polls this."""
+    billing_svc.internal_tester_scope(p.user.email)
     order = _locked_order(db, order_id, p.id)
     if order.status == OrderStatus.PENDING and order.payment_state == "CHARGING":
         _resolve_open_attempts(db, order)

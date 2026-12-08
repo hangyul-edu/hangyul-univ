@@ -47,8 +47,7 @@ def foreign(toss, monkeypatch):
 
 
 def _card(client, h, *, order_id=None, **over):
-    body = {"card_number": CARD_SPACED, "expiry_month": "12", "expiry_year": "2031", "birth_date": "1999-04-01",
-            "order_id": order_id, **over}
+    body = {"card_number": CARD_SPACED, "expiry_month": "12", "expiry_year": "2031", "order_id": order_id, **over}
     return client.post(f"{API}/me/payment-methods/cards", json={k: v for k, v in body.items() if v is not None}, headers=h)
 
 
@@ -73,8 +72,8 @@ def test_an_international_card_is_registered_from_the_card_form_and_charged_once
     assert (method["kind"], method["last4"], method["masked_number"], method["currency"], method["usable"]) == (
         "FOREIGN_CARD", "1111", "•••• 1111", "USD", True)
     assert r.json()["order_id"] == order["order_id"]
-    # Toss got the digits (spaces stripped), MM, YY and the YYMMDD birth date — once, on the foreign merchant.
-    assert foreign.card_issues == [{"number": CARD, "month": "12", "year": "31", "identity": "990401",
+    # Toss got the digits (spaces stripped), MM and YY — once, on the foreign merchant (해외카드 가이드 p.2: 카드번호 + 유효기간).
+    assert foreign.card_issues == [{"number": CARD, "month": "12", "year": "31",
                                     "customer_key": foreign.card_issues[0]["customer_key"], "mid": "bill_talkoab1"}]
     # Registering is not paying.
     db.expire_all()
@@ -100,14 +99,14 @@ def test_the_card_never_reaches_a_log_a_response_or_the_database(client, foreign
     h = student["h"]
     r = _card(client, h)
     assert r.status_code == 201
-    assert CARD not in r.text and "990401" not in r.text
+    assert CARD not in r.text
     db.expire_all()
     dumps = []
     for table in ("student_payment_methods", "payment_method_registrations", "audit_logs", "analytics_events", "ops_events"):
         rows = db.execute(text(f"SELECT * FROM {table}")).mappings().all()  # noqa: S608 - fixed table names
         dumps.append(json.dumps([dict(x) for x in rows], default=str))
     blob = "\n".join(dumps)
-    assert CARD not in blob and CARD_SPACED not in blob and "990401" not in blob
+    assert CARD not in blob and CARD_SPACED not in blob
     assert CARD not in caplog.text and CARD_SPACED not in caplog.text
     # The stored credential is ciphertext, not the stand-in key.
     m = db.scalar(select(StudentPaymentMethod).where(StudentPaymentMethod.kind == "FOREIGN_CARD"))
@@ -124,11 +123,12 @@ def test_the_card_never_reaches_a_log_a_response_or_the_database(client, foreign
     monkeypatch.setattr(httpx, "request", fake_request)
     merchant = billing_svc.merchant("foreign")
     assert merchant.registration == "CARD_FORM"
-    card = billing_svc.CardInput(number=CARD, expiry_month="12", expiry_year="31", identity="990401", password2=None)
+    card = billing_svc.CardInput(number=CARD, expiry_month="12", expiry_year="31")
     with pytest.raises(ProviderError) as exc:
         RealBillingClient(merchant).issue_with_card(card=card, customer_key="hgc_" + "x" * 43)
     assert sent["url"].endswith("/v1/billing/authorizations/card")
-    assert sent["body"]["cardNumber"] == CARD and sent["body"]["customerIdentityNumber"] == "990401"
+    assert sent["body"]["cardNumber"] == CARD
+    assert "customerIdentityNumber" not in sent["body"] and "cardPassword" not in sent["body"]
     assert sent["obj"] == {}  # cleared after the call
     assert CARD not in str(exc.value) and CARD not in repr(card)
     assert billing_svc.card_form_failure_category(exc.value.code) == "CARD_NUMBER_INVALID"
@@ -145,8 +145,8 @@ def test_the_card_never_reaches_a_log_a_response_or_the_database(client, foreign
     ({"card_number": float(CARD) + 0.5}, "card_number"),          # not a string
     ({"expiry_month": "13"}, "expiry_month"),
     ({"expiry_year": "2020"}, "expiry_year"),                     # expired
-    ({"birth_date": "1999-14-01"}, "birth_date"),
-    (dict(card_password="9" * 3), "card_password"),               # three digits (values built at runtime: §58 scan)
+    ({"birth_date": "1999-04-01"}, None),                         # a Korean-card credential: not part of this form
+    (dict(card_password="9" * 2), None),                          # (values built at runtime: §58 scan)
     ({"cvc": "9" * 3}, None),                                     # an unknown field
 ])
 def test_invalid_card_details_are_refused_before_toss_without_echoing_them(client, foreign, student, over, field):

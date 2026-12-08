@@ -11,7 +11,7 @@
  */
 import type { ServiceProduct } from '@hangyul/types';
 import { PLANS, PLAN_CURRENCIES, planPresentationByCode, planPrice, planText } from '@hangyul/types';
-import { fireEvent, screen } from '@testing-library/react';
+import { screen } from '@testing-library/react';
 import { i18next } from '@hangyul/i18n';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -162,7 +162,11 @@ describe('the order block', () => {
     const number = screen.getByLabelText('Card number');
     await userEvent.type(number, `${pan.slice(0, -1)}2`);
     await userEvent.type(screen.getByLabelText('Expiry date'), '1231');
-    fireEvent.change(screen.getByLabelText('Date of birth'), { target: { value: '1999-04-01' } });
+    // The foreign-card guide asks a card issued abroad for number + expiry only: no date of birth, no card password.
+    expect(screen.queryByLabelText('Date of birth')).toBeNull();
+    expect(screen.queryByLabelText(/password/i)).toBeNull();
+    // The provider's small validation hold is explained before the card is added — not a fee, not the purchase.
+    expect(screen.getByText(/charges a small amount .* cancels it right away/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Add card' }));
     expect(await screen.findByText('Check the card number.')).toBeInTheDocument();
     expect(api.me.registerCard).not.toHaveBeenCalled();
@@ -173,7 +177,7 @@ describe('the order block', () => {
     api.me.paymentOptions.mockResolvedValue(cardForm({ saved: [{ ...foreignSaved }] }));
     await userEvent.click(screen.getByRole('button', { name: 'Add card' }));
     expect(api.me.registerCard).toHaveBeenCalledWith({
-      card_number: pan, expiry_month: '12', expiry_year: '31', birth_date: '1999-04-01', order_id: order.order_id,
+      card_number: pan, expiry_month: '12', expiry_year: '31', order_id: order.order_id,
     });
     // Saved, nothing charged: the student now confirms the one-time amount with the card that was just added.
     expect(api.me.payOrder).not.toHaveBeenCalled();
@@ -185,6 +189,43 @@ describe('the order block', () => {
     expect(api.me.startCheckout).not.toHaveBeenCalled();
     expect(api.me.startPaymentMethod).not.toHaveBeenCalled();
   });
+
+  it.each([['NAVER_PAY', 'Naver Pay', 'NAVERPAY'], ['TOSS_PAY', 'Toss Pay', 'TOSSPAY']])(
+    '%s: one explicit click opens one requestBillingAuth (CARD + DIRECT + its wallet), never on render', async (kind, label, wallet) => {
+      api.me.paymentOptions.mockResolvedValue(options({
+        saved: [], methods: options().methods.map((m) => ({ ...m, available: m.kind === kind, reason: m.kind === kind ? null : 'CAPABILITY_UNVERIFIED' })),
+      }));
+      const authRequest = { method: 'CARD', flowMode: 'DIRECT', easyPay: wallet };
+      let release = () => {};
+      api.me.startPaymentMethod.mockImplementation(() => new Promise((resolve) => {
+        release = () => resolve({
+          registration_id: 'reg-1', kind, order_id: wonOrder.order_id, sdk: 'https://js.example/sdk', client_key: 'ck-public',
+          customer_key: 'hgc_x', method: 'CARD', auth_request: authRequest, success_url: 'https://app.example/ok',
+          fail_url: 'https://app.example/fail', customer_name: null, customer_email: null, mode: 'test',
+        });
+      }));
+      const requestBillingAuth = vi.fn(async () => undefined);
+      const payment = vi.fn(() => ({ requestPayment: vi.fn(), requestBillingAuth }));
+      (window as unknown as { TossPayments: unknown }).TossPayments = vi.fn(() => ({ payment }));
+      renderUI(<OrderBlock p={product('ALL_IN_ONE')} currency="KRW" createOrder={async () => wonOrder} onPaid={() => {}} />);
+      expect(await screen.findByRole('radio', { name: label })).toBeChecked();
+      // Rendering (and re-rendering) opens nothing.
+      expect(requestBillingAuth).not.toHaveBeenCalled();
+      expect(api.me.startPaymentMethod).not.toHaveBeenCalled();
+      const add = screen.getByRole('button', { name: 'Add payment method' });
+      await userEvent.dblClick(add);
+      await userEvent.click(add);
+      release();
+      await vi.waitFor(() => expect(requestBillingAuth).toHaveBeenCalledTimes(1));
+      expect(api.me.startPaymentMethod).toHaveBeenCalledTimes(1);
+      // SDK V2 semantics: customerKey goes to payment(), the wallet's own window via flowMode/easyPay.
+      expect(payment).toHaveBeenCalledWith({ customerKey: 'hgc_x' });
+      expect(requestBillingAuth).toHaveBeenCalledWith(expect.objectContaining({
+        ...authRequest, successUrl: 'https://app.example/ok', failUrl: 'https://app.example/fail',
+      }));
+      expect(api.me.payOrder).not.toHaveBeenCalled(); // registering charges nothing
+      delete (window as unknown as { TossPayments?: unknown }).TossPayments;
+    });
 
   it('says so plainly when no payment method is available, instead of improvising another way to pay', async () => {
     api.me.paymentOptions.mockResolvedValue(options({ saved: [], methods: options().methods.map((m) => ({ ...m, available: false })) }));

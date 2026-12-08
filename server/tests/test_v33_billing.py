@@ -89,7 +89,7 @@ class _FakeClient:
             raise NotConfigured("not configured")
         self.f, self.merchant = fake, merchant
 
-    def issue(self, *, auth_key, customer_key):
+    def issue(self, *, auth_key, customer_key, kind=None):
         self.f.issues.append({"auth_key": auth_key, "customer_key": customer_key, "mid": self.merchant.mid})
         if self.f.issue_error:
             raise self.f.issue_error
@@ -101,7 +101,7 @@ class _FakeClient:
     def issue_with_card(self, *, card, customer_key, customer_email=None, customer_name=None):
         """The card-form registration. Records what Toss would have received (the test checks it never goes further)."""
         self.f.card_issues.append({"number": card.number, "month": card.expiry_month, "year": card.expiry_year,
-                                   "identity": card.identity, "customer_key": customer_key, "mid": self.merchant.mid})
+                                   "customer_key": customer_key, "mid": self.merchant.mid})
         if self.merchant.registration != "CARD_FORM":
             raise ProviderError("NOT_SUPPORTED_METHOD", "not a card-form merchant")
         if self.f.issue_error:

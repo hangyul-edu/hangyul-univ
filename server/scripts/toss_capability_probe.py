@@ -45,8 +45,19 @@ CARD_CONTRACT_OK = {"INVALID_CARD_NUMBER", "INVALID_CARD_EXPIRATION", "INVALID_R
 
 
 def probe(m: billing.Merchant) -> dict:
-    row: dict = {"merchant": m.key, "rail": m.rail, "mid": m.mid, "configured": m.configured, "contract_currency_setting": m.currency,
+    expected_mid = billing.EXPECTED_LIVE_MIDS.get(m.key)
+    row: dict = {"merchant": m.key, "rail": m.rail, "registration": m.registration, "mid": m.mid,
+                 "expected_mid": expected_mid, "mid_matches_contract": (m.mid == expected_mid) if expected_mid else None,
+                 "configured": m.configured, "contract_currency_setting": m.currency,
+                 "expected_currency": billing.EXPECTED_CURRENCIES.get(m.key),
+                 "client_key_present": bool(m.client_key), "secret_key_present": bool(m.secret_key),
+                 "security_key_present": bool(m.security_key),
                  "key_mode": "live" if m.is_live_keyed else "test" if m.is_test_keyed else "unknown"}
+    if m.key == "easypay":
+        # Easy-pay billing exists on API version 2024-06-01 only (both easy-pay guides, p.1). The version is set per
+        # merchant in Toss's developer centre and is echoed only on a Payment object, so it is checked on the first real
+        # charge (`version` is recorded with the live evidence), never inferred here.
+        row["required_api_version"] = billing.EASY_PAY_API_VERSION
     if not m.configured:
         return row
     client = billing.BillingClient(m)
@@ -64,8 +75,7 @@ def probe(m: billing.Merchant) -> dict:
         # The card-form merchant has no authKey to exchange: it is asked to issue a key for a card number that cannot
         # exist (all zeros). "That card is wrong" means the merchant may issue keys from card data.
         try:
-            issued = client.issue_with_card(card=billing.CardInput(number="0" * 16, expiry_month="12", expiry_year="99",
-                                                                   identity=None, password2=None),
+            issued = client.issue_with_card(card=billing.CardInput(number="0" * 16, expiry_month="12", expiry_year="99"),
                                             customer_key=billing.new_customer_key())
             client.revoke(billing_key=issued.billing_key)  # never keep what a probe was given
             row["billing_issue"] = {"http_status": 200, "code": None, "verdict": "UNEXPECTED_SUCCESS (key revoked)"}
@@ -90,9 +100,11 @@ def main() -> int:
     args = ap.parse_args()
     s = get_settings()
     rows = [probe(m) for m in billing.merchants(s)]
-    kinds = {k: {"capability_setting": billing.capability(k, s), "available_now": billing.availability(k, s=s).available,
+    kinds = {k: {"merchant": billing._merchant_key_for_kind(k, s), "rail": billing.rail_of(k, s),  # noqa: SLF001
+                 "registration": billing.registration_of(k, s), "capability_setting": billing.capability(k, s), "available_now": billing.availability(k, s=s).available,
                  "reason": billing.availability(k, s=s).reason} for k in billing.METHOD_KINDS}
-    out = {"probed_at": datetime.now(UTC).isoformat(timespec="seconds"), "toss_env": s.toss_env,
+    out = {"probed_at": datetime.now(UTC).isoformat(timespec="seconds"), "hg_env": s.env, "provider": s.payment_provider,
+           "toss_env": s.toss_env, "encryption_key_present": billing._envelope_key_valid(s),  # noqa: SLF001
            "live_payment_enabled": s.live_payment_enabled, "merchants": rows, "methods": kinds,
            "note": "Probe only: no billing key issued, no charge made. VERIFIED requires a real registration + charge per method."}
     text = json.dumps(out, indent=2, ensure_ascii=False)

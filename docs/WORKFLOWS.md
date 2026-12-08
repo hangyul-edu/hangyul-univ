@@ -188,8 +188,10 @@ On the connected API (2026-11-28):
 
 **Plan purchase** — one-time, billing-key rail, priced by the payment method (KRW or USD list). `POST /me/orders` (plan code + method; at most one open plan order per student; records a versioned `PURCHASE_TERMS`
 consent; state `PAYMENT_METHOD_REQUIRED` or `BILLING_KEY_READY`) → a saved payment method, or `POST /me/payment-methods/registrations`
-→ Toss's hosted registration page → `/services/payment-methods/return` → `POST …/registrations/{id}/complete` (billing key
-issued and sealed; **nothing charged**) → the student confirms "Pay ₩469,000" (or "$349"), one-time → `POST /me/orders/{id}/pay` (server
+→ Toss's hosted registration page (Korean card; Toss Pay / Naver Pay open their own window: CARD + DIRECT + TOSSPAY / NAVERPAY)
+→ `/services/payment-methods/return` → `POST …/registrations/{id}/complete` (billing key issued and sealed; **nothing
+charged**) — or, for an international card, Hangyul's card form (number + expiry) → `POST /me/payment-methods/cards`
+(Toss's ~₩100-equivalent validation hold is cancelled at once; nothing charged) → the student confirms "Pay ₩469,000" (or "$349"), one-time → `POST /me/orders/{id}/pay` (server
 amount; `CHARGING` committed before the call; `Idempotency-Key: hg-charge-{order}-{attempt}`) → `PAID` → the engagement
 starts and the operations team assignment above opens. A declined charge leaves the order payable; an unknown outcome
 stays `CHARGING` until Toss is asked (poll, webhook or worker sweep). Registration and charge are limited to 10 attempts /

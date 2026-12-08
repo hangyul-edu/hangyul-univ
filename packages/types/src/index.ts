@@ -508,7 +508,7 @@ export type PaymentRail = 'BILLING_KEY' | 'CHECKOUT';
 export type PaymentRegistrationFlow = 'HOSTED' | 'CARD_FORM';
 /** The international card form. Sent once to the server, which relays it to the provider; never stored. */
 export interface CardRegistrationInput {
-  card_number: string; expiry_month: string; expiry_year: string; birth_date: string; order_id?: string | null;
+  card_number: string; expiry_month: string; expiry_year: string; order_id?: string | null;
 }
 export interface PaymentResult {
   order_id: UUID; status: string; product_code: string; product_name: string;

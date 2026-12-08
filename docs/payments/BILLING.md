@@ -1,11 +1,16 @@
 # Payments — one-time purchases on a billing key (Korean methods in KRW, international card in USD)
 
-> **Update 2026-12-04 (owner decision).** International cards are a saved billing-key method again, on the foreign-card
-> 자동결제 MID `bill_talkoab1` (`HG_TOSS_FOREIGN_BILLING_*`). That merchant has no hosted registration window, so Hangyul
-> renders its own card form; the server relays the card once to `POST /v1/billing/authorizations/card`, seals the billing
-> key and keeps the last four digits only. The one-time window rail below is kept, and is used for international cards
-> **only on a deployment where `HG_TOSS_FOREIGN_BILLING_MID` and `_SECRET_KEY` are both unset**. Sections marked "(window)"
-> describe that deployment. **Not live verified.**
+> **Current state 2026-12-08 — the owner-supplied Toss guides in `docs/` are the source of truth.**
+> `docs/해외카드_빌링 개발 가이드.pdf`, `docs/네이버페이_빌링(카드_머니).pdf` and `docs/토스페이_빌링.pdf` were read in full
+> and the code compared clause by clause: [`docs/qa/payments/guide-compliance.md`](../qa/payments/guide-compliance.md).
+> All four methods are one architecture: **a billing key charged once per purchase.** The international card is the
+> foreign-card 자동결제 MID `bill_talkoab1` (USD) with Hangyul's own card form — **card number + expiry only** (the guide's
+> requirement table; no date of birth, no card password) — and the billing approval sends **no `currency`** (the MID's
+> contracted currency applies). Toss Pay / Naver Pay register with `requestBillingAuth` CARD + DIRECT + TOSSPAY / NAVERPAY on
+> API version 2024-06-01. The earlier conclusion that "Toss billing takes domestic cards only, so international cards need
+> the one-time window" is **superseded** by the contracted foreign-card guide; the window rail is retired (its code is
+> dormant and the release gate refuses a configured `HG_TOSS_FOREIGN_CHECKOUT_*`). **No method is live verified.**
+> Sections below that describe the window are kept as history and marked "(window, retired)".
 
 Canonical description of how Hangyul Univ takes money. Supersedes `TOSS_FOREIGN_CARD_REVIEW.md` (a dated V17/V21
 record of the retired one-time and key-in routes, kept for history only).
@@ -18,8 +23,8 @@ No key of any kind appears in this file, and none may be added.
 |---|---|
 | Commercial model | **One-time purchases.** Plans and add-ons are bought once. No subscription, no renewal date, no scheduler — on either rail. |
 | Rail: Korean card, Toss Pay, Naver Pay | **Billing key.** Register a payment method → Toss issues a billing key → the server charges that key **once** for the order amount → PAID → the entitlement switches on. |
-| Rail: international card (2026-12-04) | **Billing key, registered with Hangyul's card form** (card number, expiry MM/YY, cardholder date of birth → server → `POST /v1/billing/authorizations/card` → sealed key), then charged once like a Korean card, at the USD price. |
-| Rail: international card (window deployment, 2026-12-03) | **Toss-hosted one-time payment window, international cards only.** The order is priced in USD → the student confirms the one-time amount → Toss's 결제창 opens with `card.useInternationalCardOnly` → return URL → the server confirms the payment **once** (`POST /v1/payments/confirm`) for the order's amount → PAID → entitlement. This replaces the billing key for `FOREIGN_CARD` only, because Toss's automatic payment does not take foreign cards (§6). |
+| Rail: international card (2026-12-04, guide-aligned 2026-12-08) | **Billing key, registered with Hangyul's card form** (card number and expiry MM/YY only → server → `POST /v1/billing/authorizations/card` → sealed key; Toss charges the USD equivalent of ₩100 to validate the card and cancels it at once), then charged once like a Korean card, at the USD price, on `bill_talkoab1`. |
+| Rail: international card (window deployment, 2026-12-03 — **retired 2026-12-08**) | **Toss-hosted one-time payment window, international cards only.** The order is priced in USD → the student confirms the one-time amount → Toss's 결제창 opens with `card.useInternationalCardOnly` → return URL → the server confirms the payment **once** (`POST /v1/payments/confirm`) for the order's amount → PAID → entitlement. This replaces the billing key for `FOREIGN_CARD` only, because Toss's automatic payment does not take foreign cards (§6). |
 | Fallback | **None.** A method is never moved to the other rail at run time; a method whose merchant cannot do its rail is unavailable (a half-configured `HG_TOSS_FOREIGN_BILLING_*` makes international cards unavailable — it does not send them to the window). There is no key-in (`/v1/payments/key-in`); the only card form is the international card's registration form. |
 | Prices | Two fixed lists: USD $179 / $349 / $599 (international card) and **KRW ₩239,000 / ₩469,000 / ₩799,000** (Korean methods, owner-approved 2026-11-29). No exchange rate. The method's merchant currency decides the list ([SERVICE_CATALOG.md](../SERVICE_CATALOG.md)); the currency is fixed when the order is created and never converted. |
 | Upgrades | Still refused (`UPGRADE_POLICY_REQUIRED`) until the owner approves an upgrade pricing rule. |
@@ -34,7 +39,7 @@ international card is never saved: each purchase is one window, one confirm.
 |---|---|---|---|---|---|
 | Korean card | `DOMESTIC_CARD` | BILLING_KEY | `domestic` | `bill_talko18s0` | `HG_TOSS_DOMESTIC_BILLING_CURRENCY` (default KRW) |
 | International card | `FOREIGN_CARD` | BILLING_KEY (card form) | `foreign` | `bill_talkoab1` | `HG_TOSS_FOREIGN_BILLING_CURRENCY` (default USD) |
-| International card (window deployment) | `FOREIGN_CARD` | CHECKOUT | `foreign_checkout` | **owner to supply** (`HG_TOSS_FOREIGN_CHECKOUT_MID`; must not be a `bill_*` 자동결제 MID) | `HG_TOSS_FOREIGN_CHECKOUT_CURRENCY` (default USD) |
+| International card (window deployment — retired) | `FOREIGN_CARD` | CHECKOUT | `foreign_checkout` | none: not part of the contracted architecture (`HG_TOSS_FOREIGN_CHECKOUT_MID`; must not be a `bill_*` 자동결제 MID) | `HG_TOSS_FOREIGN_CHECKOUT_CURRENCY` (default USD) |
 | Toss Pay / Naver Pay | `TOSS_PAY` / `NAVER_PAY` | BILLING_KEY | `easypay` | `bill_talkspm0` | `HG_TOSS_EASYPAY_BILLING_CURRENCY` (default KRW) |
 
 The card-form merchant is configured with `HG_TOSS_FOREIGN_BILLING_{MID,SECRET_KEY,SECURITY_KEY,CURRENCY}` (`CLIENT_KEY` is
@@ -69,7 +74,7 @@ POST /me/orders/{id}/pay                      server: POST /v1/billing/{billingK
 
 BILLING_KEY, international card (card form — no hosted window)
 POST /me/orders  {payment_method_kind: FOREIGN_CARD}   server prices the order in USD          PAYMENT_METHOD_REQUIRED
-POST /me/payment-methods/cards                {card_number, expiry_month, expiry_year, birth_date, order_id}
+POST /me/payment-methods/cards                {card_number, expiry_month, expiry_year, order_id}   (해외카드 가이드 p.2: 카드번호 + 유효기간)
                                               server: POST /v1/billing/authorizations/card once, seals the key   BILLING_KEY_READY
 POST /me/orders/{id}/pay                      as above, on bill_talkoab1 in USD                    CHARGING → PAID | FAILED
 
@@ -150,15 +155,17 @@ Rules enforced in `server/app/api/v1/billing.py` (tests: `server/tests/test_v33_
 - Secret and security keys: server environment / secret store only. The **client** key reaches a browser only from
   the registration / checkout endpoints, for the one merchant being used.
 - Card data: Korean methods and the window are typed on Toss's hosted pages and never reach Hangyul. The international
-  card form (`apps/student-web/src/components/ForeignCardForm.tsx`) posts the card number, expiry and cardholder date of
-  birth to `POST /me/payment-methods/cards` over TLS. The server checks it by hand (not a pydantic model — FastAPI's
+  card form (`apps/student-web/src/components/ForeignCardForm.tsx`) posts the card number and expiry — nothing else
+  (해외카드 가이드 p.2 "해외발급 카드: 카드번호 + 유효기간") — to `POST /me/payment-methods/cards` over TLS. Before the
+  card is added the form says Toss charges a small validation amount (the USD equivalent of ₩100) and cancels it at once. The server checks it by hand (not a pydantic model — FastAPI's
   422 would echo the input), relays it once (`BillingClient.issue_with_card`, the only place
   `/v1/billing/authorizations/card` appears; the request dict is cleared afterwards; `CardInput` redacts itself in
   `repr`), and keeps only Toss's network, issuer code and last four digits. The card is in no table, audit row,
   analytics event, log line or response (`tests/test_v37_foreign_card_billing.py`). A refusal names the field to fix,
   never its value. Five failed card registrations in an hour close the form for that student (card-testing bound), on
-  top of the per-student/per-IP request limiter. No CVC is collected (Toss's API takes none); the cardPassword field
-  (Korean-issued cards only) is accepted by the server but not asked for. **PCI DSS:** card data now transits
+  top of the per-student/per-IP request limiter. No CVC, date of birth or card password is collected: a body
+  carrying `birth_date` / `card_password` is refused (422), and the request to Toss holds `customerKey`, `cardNumber`,
+  `cardExpirationYear`, `cardExpirationMonth` only (`test_v38_guide_compliance.py`). **PCI DSS:** card data now transits
   Hangyul's servers (not stored) — confirm the applicable SAQ with Toss / the acquirer.
 - Logs: the redaction filter masks `Authorization`, Basic credentials, Toss key shapes, `authKey`, `billingKey`,
   `customerKey`, card-shaped numbers and the billing-key path segment; `httpx` request logging is raised to WARNING.
@@ -183,19 +190,32 @@ Tools:
   call, a `/v1/payments/confirm` call anywhere but the window merchant's client, a non-production environment, a
   localhost/tunnel callback or `/api` rewrite, a USD/KRW catalogue that disagrees with the migration, a merchant currency
   no plan is sold in, a missing safety property of either rail or its tests, or a `VERIFIED` method without a complete
-  record in [`live-capabilities.json`](live-capabilities.json) (the `FOREIGN_CARD` record is `rail: CHECKOUT` and its `mid`
-  must equal `HG_TOSS_FOREIGN_CHECKOUT_MID`; it has no registration field). `--tests` runs the payment suites.
+  record in [`live-capabilities.json`](live-capabilities.json). Since 2026-12-08 it also fails when the configuration departs
+  from the guides (`billing.architecture_violations`: no foreign-card 자동결제 merchant, a window merchant still configured,
+  an easy pay that is not DIRECT + its own easyPay code, a merchant currency ≠ its MID's), when a guide clause is missing
+  from the source (`RAIL_SOURCE`), and when an evidence record is not `BILLING_KEY` on the contracted MID and currency or
+  lacks environment / registration / charge / order / entitlement / commit (and `api_version` 2024-06-01 for an easy
+  pay). `--tests` runs the payment suites.
 
 **Setting a capability to VERIFIED** requires, on the production payment host, one controlled real transaction for
-that method. Billing key: registration → billing key issued → sealed credential stored → the smallest real catalogue
+that method. That transaction is made by a Hangyul staff student account listed in `HG_TOSS_INTERNAL_TESTER_EMAILS`
+(comma-separated): with live keys and `HG_LIVE_PAYMENT_ENABLED=true`, an `UNVERIFIED` method is offered to those
+accounts only (customers still see `CAPABILITY_UNVERIFIED`; `BLOCKED` stays blocked for everyone). It is real money.
+Remove the address once the method is `VERIFIED`. Billing key: registration → billing key issued → sealed credential stored → the smallest real catalogue
 amount charged once → payment visible as LIVE in the Toss merchant console → order PAID → one entitlement → optional
-refund. International card: window opened with a real non-Korean card → return → confirm → USD payment visible as LIVE
-in the console for the window MID → order PAID → one entitlement → refund. Record the non-secret evidence (date, MID,
-order reference, Toss status) in §6 and `live-capabilities.json`.
+refund. International card: the same, registered from the card form with a real non-Korean card on `bill_talkoab1`
+(the ₩100-equivalent validation hold appears and is cancelled) and charged in USD. Toss Pay / Naver Pay: record the
+Payment object's `version` (must be 2024-06-01) and whether it was card- or money-funded. Record the non-secret
+evidence (date, MID, order reference, Toss status, commit) in §6 and `live-capabilities.json`.
 
 ## 6. Live capability results
 
-**Status 2026-12-03: no live capability is verified, and nothing is live.** The international-card one-time rail is
+**Status 2026-12-08: no live capability is verified.** The implementation matches the three owner-supplied guides
+([guide-compliance.md](../qa/payments/guide-compliance.md)); what remains is a production payment host and one controlled
+live transaction per method. The production `/api` still reaches a development-configured API through an ngrok tunnel
+(`/healthz` → `env: development`), so no live charge may be made from it.
+
+*History (2026-12-03):* no live capability is verified, and nothing is live. The international-card one-time rail is
 **implemented and tested against a deterministic provider fake, but NOT LIVE VERIFIED**: no live or test key for a
 window merchant exists on this machine, the owner has not yet supplied the window MID, and the merchant's capability
 (international cards, USD settlement on the 결제창) could not be measured from here.
@@ -243,25 +263,24 @@ about a USD MID.
 | Method | Rail | Live MID | Code | Contract / capability | Live config | Registration | Real charge | Refund | Status |
 |---|---|---|---|---|---|---|---|---|---|
 | Korean card | BILLING_KEY | `bill_talko18s0` | done, KRW list | owner: screening complete; not confirmable here | not installed | no | no | no | **CODE READY — NOT LIVE** |
-| International card | BILLING_KEY (card form) | `bill_talkoab1` | done 2026-12-04, USD list | owner: keys registered; Toss's docs list `customerIdentityNumber` and `cardPassword` as required with no foreign-card exception, and the 자동결제 guide says billing takes domestic cards only — only a live registration settles both | not installed here | no | no | no | **IMPLEMENTED — NOT LIVE VERIFIED** |
-| International card (window deployment) | CHECKOUT | not supplied | done, USD list (`v36fcheckout01`) | USD multi-currency + overseas-card contract unseen; doc conflict above | not installed | n/a | no | no | **IMPLEMENTED — NOT LIVE VERIFIED** |
-| Toss Pay | BILLING_KEY | `bill_talkspm0` | done, KRW list | supported after screening; owner: complete | not installed | no | no | no | **CODE READY — NOT LIVE** |
-| Naver Pay | BILLING_KEY | `bill_talkspm0` | done, KRW list | same | not installed | no | no | no | **CODE READY — NOT LIVE** |
+| International card | BILLING_KEY (card form) | `bill_talkoab1` | guide-aligned 2026-12-08 (number + expiry, no `currency` on the approval), USD list | owner: contract/review complete; the contracted foreign-card guide documents foreign-issued card billing on a USD MID | not visible from here | no | no | no | **CODE READY — NOT LIVE VERIFIED** |
+| International card (window deployment) | CHECKOUT | — | dormant | retired 2026-12-08: not in the contracted architecture | — | — | — | — | **RETIRED** |
+| Toss Pay | BILLING_KEY | `bill_talkspm0` | guide-aligned 2026-12-08 (DIRECT + TOSSPAY, Billing object `card: null`, provider/MID/customerKey checked, API version 2024-06-01 checked on answers) | owner: complete; API-version setting at Toss to confirm | not visible from here | no | no | no | **CODE READY — NOT LIVE VERIFIED** |
+| Naver Pay | BILLING_KEY | `bill_talkspm0` | guide-aligned 2026-12-08 (DIRECT + NAVERPAY, card/money Payment objects read) | owner: complete; MID card/money type and API version to confirm | not visible from here | no | no | no | **CODE READY — NOT LIVE VERIFIED** |
 
 ## 7. What must happen before real customers are charged
 
 1. Stand up the production payment backend (HTTPS, durable host, production PostgreSQL with backups, secret store,
    monitoring); run `npm run db:migrate` (head `v36fcheckout01`).
-2. Install the two live 자동결제 merchant configurations, the live window merchant
-   (`HG_TOSS_FOREIGN_CHECKOUT_*`) and `HG_PAYMENT_TOKEN_ENCRYPTION_KEY` into that host's secret store. Register the webhook
+2. Install the three live 자동결제 merchant configurations (`HG_TOSS_DOMESTIC_BILLING_*`, `HG_TOSS_EASYPAY_BILLING_*`,
+   `HG_TOSS_FOREIGN_BILLING_*`; no `HG_TOSS_FOREIGN_CHECKOUT_*`) and `HG_PAYMENT_TOKEN_ENCRYPTION_KEY` into that host's
+   secret store. Register the webhook
    URL in each Toss merchant console.
 3. `npm run payments:probe` → record results in §6.
-4. Confirm the settlement currency of each MID (the window MID must settle USD).
+4. Confirm the settlement currency of each MID (`bill_talkoab1` USD; the others KRW) and that `bill_talkspm0` is set to
+   API version 2024-06-01 in Toss's developer centre (and whether its Naver Pay is card, money or both).
 5. Ask Toss, per MID: is billing approved for one-time purchases (policy restricts billing to subscriptions)? Screening and
-   the integration spec for Toss Pay / Naver Pay billing on `bill_talkspm0`. For the window MID: the overseas-card
-   contract and card-company review, the USD multi-currency contract, whether `useInternationalCardOnly` is enabled, and
-   whether USD is accepted through the 결제창(구버전) `requestPayment` (§6 open question) — if Toss requires the widget
-   (`gck`) product for USD, the browser call changes and the lookup key rule in §2 must be re-checked.
+   The integration specs are now the guides in `docs/` (owner confirms contract/review complete, 2026-12-08).
 6. Per method: the controlled live transaction in §5, then `HG_TOSS_CAPABILITY_<METHOD>=VERIFIED` and the evidence in
    `live-capabilities.json`.
 7. `HG_LIVE_PAYMENT_ENABLED=true`, then `npm run release:payment-gate` must pass.

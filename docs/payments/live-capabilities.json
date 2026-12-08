@@ -1,9 +1,67 @@
 {
-  "_comment": "Non-secret evidence for each live payment method. A method may be HG_TOSS_CAPABILITY_<METHOD>=VERIFIED only with a complete record here; `npm run release:payment-gate` refuses the launch otherwise. BILLING_KEY records need registration + charge + entitlement. FOREIGN_CARD is registered with Hangyul's card form on the foreign-card 자동결제 MID bill_talkoab1 (owner decision 2026-12-04); a deployment that instead pays international cards in the one-time window (no HG_TOSS_FOREIGN_BILLING_*) needs a CHECKOUT record (confirmed charge + entitlement) whose `mid` equals HG_TOSS_FOREIGN_CHECKOUT_MID. Never put a key, token, card number or customer identity in this file.",
+  "_comment": "Evidence, not intent. A method may be HG_TOSS_CAPABILITY_<METHOD>=VERIFIED only when its record here shows a controlled live transaction on the production payment host: environment=live, registration → billing key → one charge (Toss status DONE, the order reference) → one entitlement, the commit that took it, and for Toss Pay / Naver Pay the Payment object's api_version (2024-06-01). Keys existing or code building is never evidence. Rails follow the owner-supplied guides in docs/ (docs/qa/payments/guide-compliance.md). `npm run release:payment-gate` refuses the launch otherwise. Never put a key, billing key, customerKey, paymentKey, card number or customer identity in this file.",
   "methods": {
-    "DOMESTIC_CARD": { "rail": "BILLING_KEY", "mid": "bill_talko18s0", "currency": "KRW", "registration_verified_on": null, "charge_verified_on": null, "charge_order_ref": null, "entitlement_verified_on": null, "refund_verified_on": null },
-    "FOREIGN_CARD": { "rail": "BILLING_KEY", "mid": "bill_talkoab1", "currency": "USD", "registration_verified_on": null, "charge_verified_on": null, "charge_order_ref": null, "entitlement_verified_on": null, "refund_verified_on": null },
-    "TOSS_PAY": { "rail": "BILLING_KEY", "mid": "bill_talkspm0", "currency": "KRW", "registration_verified_on": null, "charge_verified_on": null, "charge_order_ref": null, "entitlement_verified_on": null, "refund_verified_on": null },
-    "NAVER_PAY": { "rail": "BILLING_KEY", "mid": "bill_talkspm0", "currency": "KRW", "registration_verified_on": null, "charge_verified_on": null, "charge_order_ref": null, "entitlement_verified_on": null, "refund_verified_on": null }
+    "DOMESTIC_CARD": {
+      "rail": "BILLING_KEY",
+      "registration": "HOSTED",
+      "mid": "bill_talko18s0",
+      "currency": "KRW",
+      "environment": null,
+      "registration_verified_on": null,
+      "charge_verified_on": null,
+      "charge_order_ref": null,
+      "provider_status": null,
+      "entitlement_verified_on": null,
+      "cancel_verified_on": null,
+      "commit": null
+    },
+    "FOREIGN_CARD": {
+      "rail": "BILLING_KEY",
+      "registration": "CARD_FORM",
+      "mid": "bill_talkoab1",
+      "currency": "USD",
+      "validation_auth_seen": null,
+      "environment": null,
+      "registration_verified_on": null,
+      "charge_verified_on": null,
+      "charge_order_ref": null,
+      "provider_status": null,
+      "entitlement_verified_on": null,
+      "cancel_verified_on": null,
+      "commit": null
+    },
+    "TOSS_PAY": {
+      "rail": "BILLING_KEY",
+      "registration": "HOSTED",
+      "mid": "bill_talkspm0",
+      "currency": "KRW",
+      "api_version": null,
+      "funding": null,
+      "environment": null,
+      "registration_verified_on": null,
+      "charge_verified_on": null,
+      "charge_order_ref": null,
+      "provider_status": null,
+      "entitlement_verified_on": null,
+      "cancel_verified_on": null,
+      "commit": null
+    },
+    "NAVER_PAY": {
+      "rail": "BILLING_KEY",
+      "registration": "HOSTED",
+      "mid": "bill_talkspm0",
+      "currency": "KRW",
+      "api_version": null,
+      "funding": null,
+      "mid_instruments": null,
+      "environment": null,
+      "registration_verified_on": null,
+      "charge_verified_on": null,
+      "charge_order_ref": null,
+      "provider_status": null,
+      "entitlement_verified_on": null,
+      "cancel_verified_on": null,
+      "commit": null
+    }
   }
 }
