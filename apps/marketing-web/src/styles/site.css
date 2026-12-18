@@ -20,6 +20,8 @@
   color: var(--brand, var(--hg-text-secondary));
   transition: background-color 0.2s ease, border-color 0.2s ease;
 }
+/* Seven boxes: a tighter gap keeps them on one row on a 390 px phone (Threads drops to a second row only below ~360 px). */
+@media (max-width: 480px) { .kn .kn-footer__social-list { gap: var(--hg-space-1); } }
 .kn .kn-footer__social-link svg { display: block; flex-shrink: 0; inline-size: 20px; block-size: 20px; }
 .kn .kn-footer__social-link:hover { background-color: var(--brand-tint, var(--hg-surface-warm)); border-color: var(--hg-border-strong); }
 .kn .kn-footer__social-link:focus-visible {

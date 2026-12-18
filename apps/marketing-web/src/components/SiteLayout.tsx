@@ -235,9 +235,9 @@ function SocialGlyph({ platform }: { platform: SocialPlatform }) {
 }
 
 /**
- * 소셜 미디어 (V23, REPORT §269 M1) — Hangyul's five channels, exactly as the talkhangyul.com footer lists them.
- * A quiet heading and one row of 20 px glyphs in 40 px targets: no cards, no labels under the icons. Five targets
- * are 200 px wide, so the row never wraps on a 320 px phone.
+ * 소셜 미디어 (V23, REPORT §269 M1) — Hangyul's channels: the talkhangyul.com footer's five, then X and Threads.
+ * A quiet heading and a row of 20 px glyphs in 44 px boxes: no cards, no labels under the icons. The list may
+ * wrap on the narrowest phones.
  */
 function SocialLinks() {
   const { t } = useLocale(['marketing', 'common']);

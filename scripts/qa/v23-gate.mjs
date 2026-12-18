@@ -50,7 +50,11 @@ async function staticPart() {
   // MARKETING — social config equals the extracted canonical Hangyul footer
   const snap = JSON.parse(read('docs/qa/v23/social/talkhangyul-footer.json'));
   const src = read('apps/marketing-web/src/lib/social.ts');
-  const mine = [...src.matchAll(/platform: "([^"]+)", href: "([^"]+)"/g)].map((m) => ({ platform: m[1], href: m[2] }));
+  const all = [...src.matchAll(/platform: "([^"]+)", href: "([^"]+)"/g)].map((m) => ({ platform: m[1], href: m[2] }));
+  // The first five mirror talkhangyul.com; X and Threads were added on the owner's request (2026-12-18).
+  const mine = all.slice(0, 5);
+  ok('MARKETING', 'owner-added channels follow the canonical five: X, Threads',
+    JSON.stringify(all.slice(5)) === JSON.stringify([{ platform: 'X', href: 'https://x.com/talkhangyul' }, { platform: 'Threads', href: 'https://www.threads.com/@talkhangyul' }]));
   const paths = Object.fromEntries([...src.matchAll(/\n {2}(YouTube|Instagram|TikTok|Reddit|Facebook):\n {4}"([^"]+)"/g)].map((m) => [m[1], m[2]]));
   ok('MARKETING', 'social platforms and hrefs equal the canonical talkhangyul.com footer (snapshot)',
     JSON.stringify(mine) === JSON.stringify(snap.live.map(({ platform, href }) => ({ platform, href }))), mine.map((m) => m.platform).join(' · '));
@@ -217,7 +221,7 @@ async function renderedPart() {
     const p = await page(w);
     await p.goto(`${MK}/terms?lang=ko`, { waitUntil: 'networkidle' });
     const links = await p.$$eval('.kn-footer__social-link', (as) => as.map((a) => ({ href: a.href, t: a.target, r: a.rel, l: a.getAttribute('aria-label'), w: a.getBoundingClientRect().width, top: Math.round(a.getBoundingClientRect().top) })));
-    ok('MARKETING', `footer social block at ${w}: 5 links, _blank + noopener, 40 px targets, one row`, links.length === 5 && links.every((x) => x.t === '_blank' && /noopener/.test(x.r) && x.w >= 40 && x.top === links[0].top && /^한귤 /.test(x.l)));
+    ok('MARKETING', `footer social block at ${w}: 7 links, _blank + noopener, 40 px targets, one row`, links.length === 7 && links.every((x) => x.t === '_blank' && /noopener/.test(x.r) && x.w >= 40 && x.top === links[0].top && /^한귤 /.test(x.l)));
     ok('MARKETING', `footer page ${w}: no horizontal overflow, no console errors`, (await overflow(p)) <= 0 && p.__errors.length === 0, p.__errors[0] ?? '');
     await p.context().close();
   }
