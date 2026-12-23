@@ -1,5 +1,6 @@
 import base64
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -406,7 +407,26 @@ def v29_production_violations(s: Settings) -> list[str]:
         out.append("HG_CLAMD_SOCKET or HG_CLAMD_HOST is required when HG_MALWARE_SCANNER=clamd.")
     if not _valid_aes_key(s.mfa_encryption_key):
         out.append("HG_MFA_ENCRYPTION_KEY (32 bytes, base64url) is required in production.")
+    if s.ratelimit_scale != 1:
+        # The test suite multiplies every ceiling (one TestClient address runs hundreds of tests); in production that
+        # would switch abuse control off.
+        out.append("HG_RATELIMIT_SCALE must be 1 in production.")
+    if s.student_self_refund_enabled:
+        out.append("HG_STUDENT_SELF_REFUND_ENABLED is a development/test switch (no approved refund schedule); it must be off in production.")
+    if is_turnstile_test_key(s.turnstile_secret_key) or is_turnstile_test_key(s.turnstile_site_key):
+        # Cloudflare's documented testing keys verify locally without asking Cloudflare (the "always passes" secret
+        # accepts every token), so in production they would be a CAPTCHA bypass, not a CAPTCHA.
+        out.append("HG_TURNSTILE_SITE_KEY / HG_TURNSTILE_SECRET_KEY are Cloudflare testing keys (not allowed in production).")
     return out
+
+
+#: Cloudflare Turnstile's documented dummy keys (site `1x00000000000000000000AA`, secret `1x0000000000000000000000000000000AA`,
+#: and the 2x/3x "always blocks" / "token spent" variants): https://developers.cloudflare.com/turnstile/troubleshooting/testing/
+_TURNSTILE_TEST_KEY = re.compile(r"^[123]x0{20,}[A-Z]{2}$")
+
+
+def is_turnstile_test_key(value: str | None) -> bool:
+    return bool(value) and _TURNSTILE_TEST_KEY.match(value.strip()) is not None
 
 
 @lru_cache

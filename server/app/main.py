@@ -63,9 +63,11 @@ app = FastAPI(
         "All time-sensitive facts carry `source_url`, `verified_at` and `verification_status`. "
         "Records with `verification_status = DEMO` are development sample data and are not verified facts."
     ),
-    docs_url="/docs",
-    redoc_url="/redoc",
-    openapi_url="/openapi.json",
+    # The interactive docs and the machine-readable schema describe every route, including staff and operations ones.
+    # They are a development aid: production serves neither (404), so the attack surface is not published.
+    docs_url=None if settings.is_production else "/docs",
+    redoc_url=None if settings.is_production else "/redoc",
+    openapi_url=None if settings.is_production else "/openapi.json",
     lifespan=lifespan,
 )
 
@@ -179,4 +181,4 @@ def healthz():
 
 @app.get("/", include_in_schema=False)
 def root():
-    return {"name": "Hangyul Univ API", "docs": "/docs", "health": "/healthz"}
+    return {"name": "Hangyul Univ API", "docs": None if settings.is_production else "/docs", "health": "/healthz"}

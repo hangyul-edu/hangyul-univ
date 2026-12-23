@@ -41,6 +41,7 @@ def _prod_env(monkeypatch, **overrides):
         "HG_TURNSTILE_SITE_KEY": "site", "HG_TURNSTILE_SECRET_KEY": "turnstile-secret-value",
         "HG_SENDGRID_API_KEY": "sg-key", "HG_TWILIO_ACCOUNT_SID": "AC1", "HG_TWILIO_API_KEY_SID": "SK1", "HG_TWILIO_API_KEY_SECRET": "s",
         "HG_TWILIO_MESSAGING_SERVICE_SID": "MG1", "HG_PAYMENT_PROVIDER": "demo",
+        "HG_RATELIMIT_SCALE": "1",  # the suite's conftest raises it for itself; a production host never does
     }
     env.update(overrides)
     for k, v in env.items():
@@ -69,6 +70,10 @@ def test_complete_production_config_has_no_violations(monkeypatch):
     ({"HG_MFA_ENCRYPTION_KEY": None}, "HG_MFA_ENCRYPTION_KEY"),
     ({"HG_S3_SSE": "none"}, "HG_S3_SSE"),
     ({"HG_CLAMD_SOCKET": None}, "HG_CLAMD_SOCKET or HG_CLAMD_HOST"),
+    ({"HG_RATELIMIT_SCALE": "1000"}, "HG_RATELIMIT_SCALE must be 1"),
+    ({"HG_STUDENT_SELF_REFUND_ENABLED": "true"}, "HG_STUDENT_SELF_REFUND_ENABLED"),
+    ({"HG_TURNSTILE_SECRET_KEY": "1x0000000000000000000000000000000AA"}, "Cloudflare testing keys"),
+    ({"HG_TURNSTILE_SITE_KEY": "1x00000000000000000000AA"}, "Cloudflare testing keys"),
 ])
 def test_production_refuses_unsafe_config(monkeypatch, override, fragment):
     _prod_env(monkeypatch, **override)
@@ -76,6 +81,24 @@ def test_production_refuses_unsafe_config(monkeypatch, override, fragment):
         get_settings.__wrapped__()
     assert fragment in str(exc.value)
     assert "Zr4!kq9" not in str(exc.value)  # never echoes a secret
+
+
+def test_production_app_serves_no_docs_or_schema(monkeypatch):
+    """The interactive docs and the OpenAPI schema list every staff/operations route: production serves neither. `app.main`
+    reads the environment once at import, so a fresh interpreter imports it under a complete production configuration."""
+    import subprocess
+    import sys
+
+    _prod_env(monkeypatch)
+    code = (
+        "from fastapi.testclient import TestClient\n"
+        "from app.main import app\n"
+        "c = TestClient(app)\n"
+        "print([c.get(p).status_code for p in ('/docs', '/redoc', '/openapi.json', '/docs/oauth2-redirect')], c.get('/').json()['docs'])\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=900, env=dict(os.environ))
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.strip().splitlines()[-1] == "[404, 404, 404, 404] None"
 
 
 def test_development_keeps_local_storage_and_noop_scanner(monkeypatch):
