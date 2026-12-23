@@ -45,20 +45,26 @@ def drop(url: str) -> None:
 
 @contextmanager
 def pointed_at(url: str):
-    """Temporarily point the settings (and so alembic's env.py) at another database."""
+    """Temporarily point the settings (and so alembic's env.py) at another database.
+
+    The process-wide settings object is changed in place rather than rebuilt: modules that took a reference at import
+    (`app.core.security.settings`, `app.main.settings`, …) and code that calls `get_settings()` must keep seeing one and
+    the same object. Clearing the `get_settings` cache here used to leave two diverging copies behind for the rest of
+    the run, so a later test that monkeypatched `get_settings()` no longer affected code holding the old reference."""
     from app.core.config import get_settings
 
-    old = os.environ.get("HG_DATABASE_URL")
+    s = get_settings()
+    old_env, old_url = os.environ.get("HG_DATABASE_URL"), s.database_url
     os.environ["HG_DATABASE_URL"] = url
-    get_settings.cache_clear()
+    s.database_url = url
     try:
         yield
     finally:
-        if old is None:
+        s.database_url = old_url
+        if old_env is None:
             os.environ.pop("HG_DATABASE_URL", None)
         else:
-            os.environ["HG_DATABASE_URL"] = old
-        get_settings.cache_clear()
+            os.environ["HG_DATABASE_URL"] = old_env
 
 
 def alembic(url: str, cmd: str, rev: str) -> None:

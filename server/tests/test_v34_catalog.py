@@ -219,8 +219,21 @@ def test_has_scholarship_follows_institution_linkage(client, db):
     with_schol |= set(db.scalars(select(Institution.catalog_university_id).join(Scholarship, Scholarship.institution_id == Institution.id)))
     target = db.scalar(select(University).where(University.id.not_in([x for x in with_schol if x]),
                                                 University.id.in_(select(Program.university_id).where(Program.is_active.is_(True)))).limit(1))
+    created_uni = None
     if target is None:
-        pytest.skip("every fixture university already has a scheme")
+        # Every fixture university already has a scheme, so the case under test (a university with no scheme of its own
+        # that gains one through its directory institution) is set up here: a catalogue university with one active
+        # programme and no scholarship. Named to sort first, so it lands on the first page of both listings.
+        from app.models.enums import DegreeLevel, InstitutionType, InstructionLanguage
+
+        target = created_uni = University(slug=f"t34-noscheme-{uuid.uuid4().hex[:6]}", name_en="Aaa T34 No-Scheme University",
+                                          name_ko="시험무장학대학교", institution_type=InstitutionType.PRIVATE, region="Seoul",
+                                          city="Seoul", verification_status="CURRENT")
+        db.add(target)
+        db.flush()
+        db.add(Program(university_id=target.id, name_en="Aaa T34 Business", degree_level=DegreeLevel.BACHELOR, field="business",
+                       instruction_language=InstructionLanguage.KOREAN, is_active=True, verification_status="CURRENT"))
+        db.flush()
     inst = db.scalar(select(Institution).where(Institution.slug == target.slug))
     created_inst = inst is None
     if created_inst:
@@ -245,6 +258,11 @@ def test_has_scholarship_follows_institution_linkage(client, db):
             db.delete(inst)
         else:
             inst.catalog_university_id = old_link
+        if created_uni is not None:
+            for prog in db.scalars(select(Program).where(Program.university_id == created_uni.id)):
+                db.delete(prog)
+            db.flush()
+            db.delete(created_uni)
         db.commit()
 
 

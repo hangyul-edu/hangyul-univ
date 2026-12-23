@@ -107,15 +107,47 @@ def test_translation_notarization_and_age_are_carried(db):
         assert aged.max_age_days > 0
 
 
+def _lotus_application_without_guide(db) -> Application | None:
+    """The seed has no Lotus Bridge application in document preparation on a programme without a verified guide, so the
+    case is set up: an application for one of Lotus's own students on such a programme (one that has an intake)."""
+    from app.models import AgencyAssignment, Organization, ProgramIntake
+    from app.models.enums import AssignmentStatus
+
+    lotus = db.scalar(select(Organization.id).where(Organization.slug == "lotus-bridge"))
+    student_id = db.scalar(select(AgencyAssignment.student_user_id).where(AgencyAssignment.organization_id == lotus,
+                                                                          AgencyAssignment.status == AssignmentStatus.ACTIVE)
+                           .order_by(AgencyAssignment.created_at).limit(1))
+    if student_id is None:
+        return None
+    for prog in db.scalars(select(Program).where(Program.is_active.is_(True)).order_by(Program.name_en)):
+        intake = db.scalar(select(ProgramIntake.id).where(ProgramIntake.program_id == prog.id).limit(1))
+        if intake is not None and guides.verified_guide(db, prog) is None:
+            a = Application(student_user_id=student_id, program_id=prog.id, intake_id=intake, university_id=prog.university_id,
+                            status=S.DOCUMENT_PREPARATION)
+            db.add(a)
+            db.commit()
+            return a
+    return None
+
+
 def test_ready_is_refused_without_a_verified_guide(db, client, lotus_counselor):
-    for a in apps_where(db, False):
-        if a.status in (S.DOCUMENT_PREPARATION,):
-            r = client.post(f"/api/v1/applications/{a.id}/transition", json={"to": "READY"}, headers=lotus_counselor)
-            if r.status_code == 404:
-                continue
-            assert r.status_code == 409 and r.json()["detail"]["code"] == "ADMISSION_GUIDE_REVIEW_REQUIRED", r.text
-            return
-    pytest.skip("no reachable preparing application without a guide for this counselor")
+    def refused(a) -> bool | None:
+        r = client.post(f"/api/v1/applications/{a.id}/transition", json={"to": "READY"}, headers=lotus_counselor)
+        if r.status_code == 404:
+            return None  # not this counselor's student
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "ADMISSION_GUIDE_REVIEW_REQUIRED", r.text
+        return True
+
+    if any(refused(a) for a in apps_where(db, False) if a.status == S.DOCUMENT_PREPARATION):
+        return
+    created = _lotus_application_without_guide(db)
+    if created is None:
+        pytest.skip("no reachable preparing application without a guide for this counselor")
+    try:
+        assert refused(created), "Lotus Bridge reaches its own student's application"
+    finally:
+        db.delete(created)
+        db.commit()
 
 
 def test_conflicts_and_stale_guides_reach_the_review_queue(db):

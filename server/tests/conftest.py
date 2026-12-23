@@ -17,6 +17,11 @@ os.environ["HG_STORAGE_DIR"] = tempfile.mkdtemp(prefix="hg-test-uploads-")
 os.environ["HG_PAYMENT_PROVIDER"] = "demo"
 # V22: one TestClient address runs ~450 tests; the limiter tests set the scale back to 1 for themselves.
 os.environ["HG_RATELIMIT_SCALE"] = "1000"
+# The persona logins below are session-scoped: one access token per persona serves the whole run. With the product's
+# 15-minute token a run slower than 15 minutes (a loaded CI host, a randomised order) failed every later test that used
+# one with 401 — a result decided by wall-clock time, not by the code. Long enough for any run; nothing in the suite
+# depends on the production lifetime.
+os.environ["HG_ACCESS_TOKEN_MINUTES"] = "720"
 # V34: no catalogue bootstrap thread or weekly-refresh scheduler inside the suite (tests drive them explicitly).
 os.environ["HG_CATALOG_BOOTSTRAP_ON_START"] = "0"
 os.environ["HG_CATALOG_SCHEDULER_ENABLED"] = "0"
@@ -43,7 +48,63 @@ def seeded_db():
     seed.reset(engine)
     fixtures.main()  # reference data + the synthetic test layer (refuses a non-test database)
     _test_fixture_guides()
+    _clone_database(engine.url.database, _PRISTINE)  # the seeded state every test module starts from
     yield
+    _drop_database(_PRISTINE)
+
+
+# Test isolation. The application commits through its own sessions (API requests, services, jobs), so a test cannot be
+# wrapped in a transaction that is rolled back afterwards. Without a reset, everything a module writes — registered
+# students, paid orders, agency assignments that fill a team's case capacity, deactivated members — stays in the shared
+# database and changes what later modules see (e.g. the assignment engine placing a student with a different team once
+# earlier modules have filled Lotus Bridge to capacity). So the freshly seeded database is kept as a PostgreSQL template
+# and the test database is re-created from it after every module: each module starts from exactly the seeded state,
+# whatever ran before it and in whatever order.
+_PRISTINE = f"{engine.url.database}_pristine"
+assert "test" in _PRISTINE
+
+
+def _admin():
+    from sqlalchemy import create_engine
+
+    return create_engine(engine.url.set(database="postgres"), isolation_level="AUTOCOMMIT")
+
+
+def _drop_database(name: str) -> None:
+    from sqlalchemy import text
+
+    assert "test" in name
+    admin = _admin()
+    try:
+        with admin.connect() as c:
+            c.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+    finally:
+        admin.dispose()
+
+
+def _clone_database(source: str, target: str) -> None:
+    """`target` := an exact copy of `source`. Every connection to either is closed first (CREATE DATABASE … TEMPLATE needs
+    the template idle; the pool reconnects on next use — `pool_pre_ping`)."""
+    from sqlalchemy import text
+
+    assert "test" in source and "test" in target
+    engine.dispose()
+    admin = _admin()
+    try:
+        with admin.connect() as c:
+            c.execute(text("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN (:a, :b) AND pid <> pg_backend_pid()"),
+                      {"a": source, "b": target})
+            c.execute(text(f'DROP DATABASE IF EXISTS "{target}" WITH (FORCE)'))
+            c.execute(text(f'CREATE DATABASE "{target}" TEMPLATE "{source}"'))
+    finally:
+        admin.dispose()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _module_starts_from_seeded_state(seeded_db):
+    """Torn down after the module's own fixtures (it is set up before them), so their clean-up runs first."""
+    yield
+    _clone_database(_PRISTINE, engine.url.database)
 
 
 def _test_fixture_guides() -> None:
