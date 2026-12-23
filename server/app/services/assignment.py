@@ -85,14 +85,17 @@ def score_agencies(db: Session, student_user_id, preferred_org_id=None, weights:
         total = round(sum(b["points"] for b in breakdown), 1)
         at_capacity = load >= 1.0
         results.append({"organization_id": str(a.id), "name": a.name, "score": total, "breakdown": breakdown, "at_capacity": at_capacity})
-    results.sort(key=lambda r: (r["at_capacity"], -r["score"]))
+    # Ties are broken by name, then id: the same inputs must always place a student with the same team (rows come back
+    # from the database in no guaranteed order, so a bare score sort would decide ties by physical row order).
+    results.sort(key=lambda r: (r["at_capacity"], -r["score"], r["name"], r["organization_id"]))
     return results
 
 
 def pick_counselor(db: Session, org_id, *, exclude: set | None = None, student_user_id=None) -> OrganizationMember | None:
     """V9: the available person with the most room. Candidates = active counselors (managers only as overflow) who are
     not on leave; order = counselors first, then expertise fit for this student (country, language), then the lowest
-    weighted load against personal capacity (services/agency_ops.member_loads — the Team page numbers), then fewest cases."""
+    weighted load against personal capacity (services/agency_ops.member_loads — the Team page numbers), then fewest cases,
+    then user id (a deterministic final tie-break)."""
     from app.services import agency_ops
 
     today = utcnow().date()
@@ -119,7 +122,7 @@ def pick_counselor(db: Session, org_id, *, exclude: set | None = None, student_u
             return 0.0
         return r["load"] if r["load"] is not None else r["points"] / 100.0
 
-    return min(counselors, key=lambda m: (ratio(m) > 1, fit(m), ratio(m), (loads.get(str(m.user_id)) or {}).get("cases", 0)))
+    return min(counselors, key=lambda m: (ratio(m) > 1, fit(m), ratio(m), (loads.get(str(m.user_id)) or {}).get("cases", 0), str(m.user_id)))
 
 
 def assign(db: Session, student_user_id, *, org_id=None, counselor_user_id=None, order_id=None, assigned_by="ENGINE", reason=None) -> AgencyAssignment:
