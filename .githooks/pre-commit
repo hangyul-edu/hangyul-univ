@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Comprehensive validation BEFORE every commit (policy: test before committing, not only before pushing).
+#   always   : identity (myung2-love only) + secret scan of the staged changes
+#   server/  : ruff + the complete backend suite in the Docker test image (scripts/ci/backend-test.sh)
+#   apps/, packages/ : typecheck + web tests
+# Do not bypass with --no-verify; fix the failure instead.
+set -euo pipefail
+root="$(git rev-parse --show-toplevel)"; cd "$root"
+want_name=myung2-love; want_mail=53502797+myung2-love@users.noreply.github.com
+for v in GIT_AUTHOR_IDENT GIT_COMMITTER_IDENT; do
+  id="$(git var "$v" | sed -E 's/ [0-9]+ [+-][0-9]+$//')"
+  [[ "$id" == "$want_name <$want_mail>" ]] || { echo "pre-commit: $v is '$id' — commits must be made as $want_name" >&2; exit 1; }
+done
+staged="$(git diff --cached --name-only --diff-filter=ACMR)"
+[[ -n "$staged" ]] || exit 0
+
+echo "pre-commit: secret scan (staged changes)"
+docker run --rm -v "$root:/repo" -w /repo zricethezav/gitleaks:v8.28.0 protect --staged --no-banner --redact -v >/dev/null 2>&1 \
+  || { echo "pre-commit: gitleaks found a possible secret in the staged changes (run: docker run --rm -v \$PWD:/repo -w /repo zricethezav/gitleaks:v8.28.0 protect --staged --redact -v)" >&2; exit 1; }
+
+if grep -qE '^(server/|\.dockerignore$|shared/|docs/research/|packages/i18n/|scripts/ci/)' <<<"$staged"; then
+  echo "pre-commit: backend lint + complete backend test suite (Docker)"
+  docker run --rm -v "$root/server:/s" -w /s python:3.12-slim-bookworm sh -c 'pip install -q ruff==0.17.5 2>/dev/null && ruff check app tests'
+  # Test exactly what is being committed: build from the index, not the working tree.
+  tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+  git checkout-index -a --prefix="$tmp/"
+  "$tmp/scripts/ci/backend-test.sh"
+fi
+if grep -qE '^(apps/|packages/)' <<<"$staged"; then
+  [[ -d node_modules ]] || { echo "pre-commit: run 'npm ci' first (frontend checks need node_modules)" >&2; exit 1; }
+  echo "pre-commit: typecheck + web tests"
+  npm run -s typecheck
+  npm run -s test:web
+fi
+echo "pre-commit: all checks passed"

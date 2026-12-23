@@ -1,0 +1,89 @@
+name: backend (test → image → deploy)
+
+# Univ backend only (server/). The four frontends deploy themselves on Vercel and never run here.
+#   test   : full pytest suite inside the Docker test image (runtime image + locked test deps), arm64
+#   image  : production image (linux/arm64), pushed to ECR as :<commit SHA> (immutable)
+#   deploy : SSM document Hangyul-Deploy-Univ → deploy.sh univ <sha> on the production host
+#            (pre-deploy backup, migrations, health checks, automatic rollback). Runs only when the
+#            repository variable HANGYUL_DEPLOY_ENABLED is "true". Main is never touched.
+
+on:
+  push:
+    branches: [main]
+    paths: ["server/**", ".dockerignore", "shared/**", "docs/research/**", "packages/i18n/**", "scripts/ci/**", ".github/workflows/backend.yml"]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: univ-backend-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-northeast-2
+  REGISTRY: 371510064035.dkr.ecr.ap-northeast-2.amazonaws.com
+  REPOSITORY: hangyul-univ-api
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint
+        run: pipx run ruff==0.17.5 check server/app server/tests
+      - name: Build the test image (runtime + locked test dependencies)
+        run: docker build -f server/Dockerfile --target test -t hangyul-univ-test:ci .
+      - name: Full test suite
+        env:
+          HG_TEST_IMAGE: hangyul-univ-test:ci
+          HG_TEST_OUT: ${{ runner.temp }}/results
+        run: scripts/ci/backend-test.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: univ-backend-junit
+          path: ${{ runner.temp }}/results/junit.xml
+
+  deploy:
+    needs: test
+    if: vars.HANGYUL_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    concurrency:
+      group: prod-deploy-univ
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::371510064035:role/hangyul-bootstrap/hangyul-gha-deploy-univ
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Build and push the production image (linux/arm64, single manifest)
+        run: |
+          set -euo pipefail
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+          if aws ecr describe-images --repository-name "$REPOSITORY" --image-ids imageTag="$GITHUB_SHA" >/dev/null 2>&1; then
+            echo "image $GITHUB_SHA already in ECR (immutable tag) — reusing it"
+          else
+            docker build -f server/Dockerfile --target runtime --provenance=false --sbom=false -t "$REGISTRY/$REPOSITORY:$GITHUB_SHA" .
+            docker push "$REGISTRY/$REPOSITORY:$GITHUB_SHA"
+          fi
+      - name: Deploy on the production host (SSM)
+        run: |
+          set -euo pipefail
+          iid="$(aws ec2 describe-instances --filters Name=tag:Project,Values=hangyul Name=tag:Stack,Values=prod Name=instance-state-name,Values=running \
+                 --query 'Reservations[0].Instances[0].InstanceId' --output text)"
+          [[ "$iid" =~ ^i- ]] || { echo "::error::no running production instance"; exit 1; }
+          cid="$(aws ssm send-command --instance-ids "$iid" --document-name Hangyul-Deploy-Univ --parameters "Tag=$GITHUB_SHA" \
+                 --comment "univ ${GITHUB_SHA::7}" --query Command.CommandId --output text)"
+          for _ in $(seq 360); do
+            st="$(aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query Status --output text 2>/dev/null || echo Pending)"
+            case "$st" in Success|Failed|Cancelled|TimedOut) break ;; esac; sleep 5
+          done
+          aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query StandardOutputContent --output text | tail -n 40
+          aws ssm get-command-invocation --command-id "$cid" --instance-id "$iid" --query StandardErrorContent --output text | tail -n 40 >&2
+          echo "### Univ deploy ${GITHUB_SHA::7}: $st" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$st" == Success ]]

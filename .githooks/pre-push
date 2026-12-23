@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Push only as myung2-love (GitHub CLI account and SSH identity), never with another account.
+set -euo pipefail
+login="$(gh api user -q .login 2>/dev/null || true)"
+[[ "$login" == myung2-love ]] || { echo "pre-push: active GitHub account is '${login:-none}', expected myung2-love" >&2; exit 1; }
+# `ssh -T` always exits 1 (GitHub offers no shell), so check its greeting, not its status.
+greeting="$(ssh -T -o BatchMode=yes git@github.com 2>&1 || true)"
+[[ "$greeting" == *"Hi myung2-love!"* ]] || { echo "pre-push: SSH key does not authenticate as myung2-love" >&2; exit 1; }
