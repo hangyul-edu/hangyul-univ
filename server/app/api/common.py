@@ -82,7 +82,8 @@ def ser_user_public(u: User | None) -> dict | None:
 # directory holds a licensed photograph of that campus. Every catalogue-university serializer now carries the linked
 # institution's hero as a small `photo` object, so the student app can show the place, not a letter. Cached per process
 # for five minutes: the mapping changes only when the directory is reloaded.
-_PHOTO_CACHE: dict[str, object] = {"at": 0.0, "map": {}}
+# "Never loaded" is -inf: time.monotonic() counts from boot, so 0 would look fresh just after a host restart.
+_PHOTO_CACHE: dict[str, object] = {"at": float("-inf"), "map": {}}
 
 
 def university_photo(u: University) -> dict | None:

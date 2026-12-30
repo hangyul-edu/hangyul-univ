@@ -24,7 +24,9 @@ from typing import Any
 from sqlalchemy import select
 
 _TTL = 600.0
-_cache: dict[str, Any] = {"at": 0.0, "by_id": {}, "by_en": {}, "prog": {}}
+# "Never loaded" must be -inf, not 0: time.monotonic() counts from boot on Linux, so 0 looks fresh on a host that has
+# been up for less than the TTL and every Korean reader would see English names until it expires.
+_cache: dict[str, Any] = {"at": float("-inf"), "by_id": {}, "by_en": {}, "prog": {}}
 
 
 def _maps() -> tuple[dict[str, str], dict[str, str]]:
