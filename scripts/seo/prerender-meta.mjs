@@ -43,7 +43,7 @@ async function snapshotFromApi(origin) {
     for (let attempt = 1; ; attempt++) {
       try {
         const r = await fetch(`${origin}/api/v1${path}`, {
-          headers: { accept: 'application/json', 'ngrok-skip-browser-warning': '1' }, signal: AbortSignal.timeout(20_000),
+          headers: { accept: 'application/json' }, signal: AbortSignal.timeout(20_000),
         });
         if (!r.ok) throw new Error(`GET ${path} -> ${r.status}`);
         if (!(r.headers.get('content-type') ?? '').includes('application/json')) throw new Error(`GET ${path} -> not JSON`);

@@ -14,18 +14,16 @@ this file is the current statement.
 | Student | `https://app.univ.talkhangyul.com` | `apps/student-web` | Vercel project `hangyul-univ-student` | Live, API reachable |
 | Operations/Admin (Hangyul internal) | `https://admin.univ.talkhangyul.com` | `apps/agency-web` | Vercel project `hangyul-univ-agency` | Live, API reachable |
 | University console | `https://partner.univ.talkhangyul.com` | `apps/university-web` | Vercel project `hangyul-univ-university` | Live, API reachable |
-| API (FastAPI, `/api/v1`, health `/healthz`) | same-origin `/api/*` on each domain | `server/` | **The owner's machine, behind an ngrok tunnel** | Connected, **not a production host** |
+| API (FastAPI, `/api/v1`, health `/healthz`) | same-origin `/api/*` on each domain | `server/` | AWS production host, `https://api.univ.talkhangyul.com` | Production (`HG_ENV=production`) |
 | Native apps | — | `apps/student-mobile`, `apps/agency-mobile` (Operations/Admin), `apps/university-mobile` | not in stores | Android must be rebuilt from current source; iOS not built |
 
 The commit each domain serves is in `/build-info.json`; the last verified release is in [REPORT.md](REPORT.md) §8.
 
-**The truthful one-line status:** the API is connected through a tunnel to a non-production host; a durable production
-API host and a seeded programme catalogue are open launch blockers. It is neither "API deferred/unavailable" nor
-"production API fully live".
+**The truthful one-line status:** the API and worker run in production mode on AWS (since 2026-12-30); live payments stay
+disabled (`HG_LIVE_PAYMENT_ENABLED=false`) until the owner approves them.
 
-**The API host must be updated by hand.** Vercel deploys the web apps only. On the API host: pull, `npm run db:migrate` (head
-`v36fcheckout01`), restart API and worker. Until then the new web apps work against the previous API (they show and sell only
-the price list the API serves, and never draw the demo-payment button on a public host).
+**API releases are automatic.** Vercel deploys the web apps; `.github/workflows/backend.yml` tests, builds, migrates and
+deploys the API and worker (repository variable `HANGYUL_DEPLOY_ENABLED=true`). See §3.
 
 Verified responses through `https://app.univ.talkhangyul.com`:
 
@@ -57,29 +55,17 @@ or `/data/*`). Headers: per-app CSP from `infra/csp.json`, HSTS, `nosniff`, `X-F
 COOP, Permissions-Policy. Marketing's CSP alone also permits Channel Talk and its Instagram-feed media
 (`https://*.cdninstagram.com` in `img-src` / `media-src`). HTML and `/build-info.json` are not cached, hashed assets are immutable. No service worker.
 
-## 3. The `/api` rewrite and the ngrok tunnel
+## 3. The `/api` rewrite and the production API
 
-Each app's `vercel.json` rewrites same-origin `/api/:path*` to
-`https://enclosure-cork-purifier.ngrok-free.dev/api/:path*` (commit `72cfca1c`). Because the browser stays
-same-origin, the refresh cookie (`HttpOnly`, `SameSite=Lax`, `Path=/api/v1/auth`) is first-party, CSP
+Each app's `vercel.json` rewrites same-origin `/api/:path*` to `https://api.univ.talkhangyul.com/api/:path*`
+(`API_ORIGIN` in `scripts/ops/gen-vercel.mjs`; regenerate, never edit the four files by hand). Because the browser
+stays same-origin, the refresh cookie (`HttpOnly`, `SameSite=Lax`, `Path=/api/v1/auth`) is first-party, CSP
 `connect-src 'self'` suffices and no CORS is involved.
 
-Running the tunnel (owner's machine, API on `:8001`; see commit `9a306bee` for the local stack fixes):
-
-```bash
-npm run dev:api
-ngrok http 8001 --url https://enclosure-cork-purifier.ngrok-free.dev --traffic-policy-file infra/ngrok/dev-api-policy.yml
-```
-
-- `infra/ngrok/dev-api-policy.yml` forwards only `/api/*` and `/healthz`, and refuses the development OTP peek
-  endpoint (including percent-encoded spellings). `/docs` and `/openapi.json` stay local.
-- The API client and the marketing session hint send `ngrok-skip-browser-warning` (free ngrok answers browser-like
-  requests with an HTML page, and Vercel rewrites cannot add request headers).
-- Consequences: the API is only up while that machine and tunnel are up; it runs a development configuration, so the
-  production fail-closed checks (real secrets, S3, ClamAV, staff MFA requirement) are **not** in force on it. When the
-  tunnel is down the apps show the localized service-unavailable state with Retry.
-- **To move to production:** stand up the API on a dedicated HTTPS origin, set the four `vercel.json` destinations
-  (via `infra/csp.json` / `gen-vercel.mjs`) to it, and remove the ngrok header.
+The API and the worker run on the AWS production host with `HG_ENV=production` (hangyul-infra: `deploy/compose/univ.yml`,
+`docs/operations.md`). A push to `main` that touches the backend runs `.github/workflows/backend.yml`: full test suite →
+image → pre-deploy backup → migrations → health checks, with automatic image rollback. nginx publishes only `/api/*` and
+`/healthz`. The ngrok tunnel to the owner's machine was retired on 2026-12-30.
 
 ## 4. Marketing catalogue (live from the DB, snapshot fallback)
 
@@ -147,7 +133,7 @@ synthetic fixtures inside the browser, creates no auth session, refuses every wr
 **Current state: OFF (release build, 2026-11-28).** `DESIGN_PREVIEW = false` in `scripts/ops/gen-vercel.mjs`; no
 `vercel.json` carries `build.env`; `npm run release:preview-gate -- --launch --bundles off` passes. There is no test
 login, demo login, persona picker or "preview without signing in / paying" in a production build.
-The same generator holds the `/api` rewrite target (`API_ORIGIN`), which currently names the tunnel.
+The same generator holds the `/api` rewrite target (`API_ORIGIN`), `https://api.univ.talkhangyul.com`.
 
 ## 8. Release gates
 
@@ -174,7 +160,7 @@ The same generator holds the `/api` rewrite target (`API_ORIGIN`), which current
    storage, ClamAV, poppler-utils, the worker (`infra/systemd/hangyul-worker.service`), nginx config from `node scripts/ops/gen-nginx.mjs`.
 2. `HG_ENV=production` with real secrets; SendGrid / Twilio / Turnstile production credentials.
 3. Migrate and seed reference data; verify `/api/v1/universities` is non-empty.
-4. Point the four rewrites at the production host; remove the tunnel.
+4. ~~Point the four rewrites at the production host; remove the tunnel.~~ Done 2026-12-30.
 5. Scheduled off-host backups (`scripts/ops/backup.sh`, `restore-test.sh`).
 6. `VITE_ENABLE_DESIGN_PREVIEW` off; rebuild; verify `/build-info.json` on all four domains.
 7. Native: rebuild Android from current source with the Play upload key; build iOS (Apple/EAS credentials) —
@@ -193,6 +179,6 @@ The same generator holds the `/api` rewrite target (`API_ORIGIN`), which current
    `HG_TOSS_INTERNAL_TESTER_EMAILS` (only those accounts see an UNVERIFIED live method), then
    `HG_TOSS_CAPABILITY_<METHOD>=VERIFIED` and remove the address;
    `HG_LIVE_PAYMENT_ENABLED=true`; `npm run release:payment-gate` must pass. Full procedure and current results:
-   [`payments/BILLING.md`](payments/BILLING.md). **Do not put live payment secrets on the tunnelled development machine.**
+   [`payments/BILLING.md`](payments/BILLING.md). **Never put live payment secrets on a development machine.**
 
 Everything else that blocks launch (legal, human review) is in [ROADMAP.md](ROADMAP.md).

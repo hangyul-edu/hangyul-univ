@@ -212,8 +212,8 @@ evidence (date, MID, order reference, Toss status, commit) in §6 and `live-capa
 
 **Status 2026-12-08: no live capability is verified.** The implementation matches the three owner-supplied guides
 ([guide-compliance.md](../qa/payments/guide-compliance.md)); what remains is a production payment host and one controlled
-live transaction per method. The production `/api` still reaches a development-configured API through an ngrok tunnel
-(`/healthz` → `env: development`), so no live charge may be made from it.
+live transaction per method. Since 2026-12-30 the production `/api` reaches the AWS production host, with live payments
+switched off (`HG_LIVE_PAYMENT_ENABLED=false`) until the owner approves them.
 
 *History (2026-12-03):* no live capability is verified, and nothing is live. The international-card one-time rail is
 **implemented and tested against a deterministic provider fake, but NOT LIVE VERIFIED**: no live or test key for a

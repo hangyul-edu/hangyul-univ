@@ -16,17 +16,11 @@ import { resolve } from 'node:path';
 
 import { APP_DIRS, headerFor, loadPolicy, problems, ROOT } from './csp.mjs';
 
-/** Infrastructure hostname of the FastAPI service. Not a product domain; never shown to customers. */
 /**
- * Where each Vercel app's same-origin `/api/*` is rewritten to.
- *
- * CURRENT REALITY (2026-11-18): the API is reachable only through an ngrok tunnel to a non-production host; the
- * dedicated origin `https://api.univ.talkhangyul.com` does not serve yet (TLS fails). The committed vercel.json files
- * were hand-pointed at the tunnel in 72cfca1c while this constant still named the dedicated origin, so regenerating
- * would have silently cut production off from the API. The constant now states what is deployed. When the durable
- * API host exists, change this one line back to the dedicated origin and regenerate (docs/DEPLOYMENT.md §9).
+ * Infrastructure hostname of the FastAPI service, where each Vercel app's same-origin `/api/*` is rewritten to.
+ * Not a product domain; never shown to customers. AWS production host since 2026-12-30 (docs/DEPLOYMENT.md §3).
  */
-export const API_ORIGIN = 'https://enclosure-cork-purifier.ngrok-free.dev';
+export const API_ORIGIN = 'https://api.univ.talkhangyul.com';
 
 const policy = loadPolicy();
 const bad = problems(policy);

@@ -28,7 +28,7 @@ for (const [app, port] of Object.entries(APPS)) {
       if (!API) { res.writeHead(503, { 'Content-Type': 'application/json' }); res.end('{"detail":"No API behind this static server."}'); return; }
       try {
         const chunks = []; for await (const c of req) chunks.push(c);
-        const headers = { ...req.headers, 'ngrok-skip-browser-warning': '1' }; delete headers.host; delete headers.connection; delete headers['content-length'];
+        const headers = { ...req.headers }; delete headers.host; delete headers.connection; delete headers['content-length'];
         const r = await fetch(API + req.url, { method: req.method, headers, body: ['GET', 'HEAD'].includes(req.method) ? undefined : Buffer.concat(chunks), redirect: 'manual' });
         const out = {}; r.headers.forEach((v, k) => { if (!['content-encoding', 'content-length', 'transfer-encoding'].includes(k)) out[k] = v; });
         res.writeHead(r.status, out); res.end(Buffer.from(await r.arrayBuffer()));

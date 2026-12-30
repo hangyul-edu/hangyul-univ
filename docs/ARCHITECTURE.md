@@ -17,18 +17,16 @@ service; the university decides admission.
 Browser ──▶ Vercel (static dist per app, CSP/HSTS headers, /build-info.json)
               │  same-origin /api/:path*  (rewrite in apps/<app>/vercel.json)
               ▼
-        ngrok tunnel (infra/ngrok/dev-api-policy.yml: only /api/* and /healthz)
+        AWS host, nginx (api.univ.talkhangyul.com: only /api/* and /healthz)
               ▼
-        FastAPI :8001 on the owner's machine ──▶ PostgreSQL 16 · Redis · local object storage
+        FastAPI :8001 + worker (Docker) ──▶ PostgreSQL 16 · Redis · ClamAV · private S3
 
 Marketing discovery: /api/v1/directory/* live (DB) → fallback /data/public/*.json (DB snapshot)
 ```
 
-- The API **is connected**, through a tunnel to a **non-production host**. A durable production API host
-  (`api.univ.talkhangyul.com` currently fails TLS) is an open launch blocker; the connected API runs `HG_ENV=development`
-  and serves the catalogue (425 universities, 469 programmes; measured 2026-11-28). Operational detail: [DEPLOYMENT.md](DEPLOYMENT.md).
-- The intended production topology (nginx or equivalent in front of the API, managed PostgreSQL/Redis, private S3,
-  ClamAV, the worker) is described under "V29 infrastructure" below and is implemented in code but not provisioned.
+- The API and worker run in production mode on the AWS host managed by hangyul-infra, since 2026-12-30. Operational
+  detail: [DEPLOYMENT.md](DEPLOYMENT.md) §3. The code-level infrastructure notes are under "V29 infrastructure" below.
+
 
 ### Why the code says "agency"
 
@@ -69,7 +67,7 @@ that team. Sections further down that say "agency" or "partner agencies" (V8–V
 │   └── config          tsconfig base + shared Vite config (proxy, chunking, SCSS, template-CSS RTL/purge)
 ├── server/             FastAPI + SQLAlchemy 2 + Alembic + PostgreSQL
 ├── scripts/            setup / dev / api helpers
-├── infra/              csp.json (CSP source) · nginx · ngrok policy · systemd worker unit · postgres init SQL
+├── infra/              csp.json (CSP source) · nginx · systemd worker unit · postgres init SQL
 └── docs/
 ```
 

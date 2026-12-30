@@ -39,7 +39,7 @@ const results = [];
 const check = (name, ok, detail = '') => { results.push({ name, ok, detail }); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`); };
 
 async function get(origin, path) {
-  const r = await fetch(`${origin}/api/v1${path}`, { headers: { accept: 'application/json', 'ngrok-skip-browser-warning': '1' }, signal: AbortSignal.timeout(30_000) });
+  const r = await fetch(`${origin}/api/v1${path}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(30_000) });
   const json = (r.headers.get('content-type') ?? '').includes('application/json');
   if (!r.ok || !json) { const e = new Error(`GET ${path} -> ${r.status}${json ? '' : ' (not JSON)'}`); e.status = r.status; throw e; }
   return r.json();

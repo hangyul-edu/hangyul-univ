@@ -41,7 +41,7 @@ const server = createServer(async (req, res) => {
   }
   if (path.startsWith('/api/')) {
     try {
-      const r = await fetch(API + req.url, { method: req.method, headers: { accept: 'application/json', 'ngrok-skip-browser-warning': '1', 'accept-language': req.headers['accept-language'] ?? '' } });
+      const r = await fetch(API + req.url, { method: req.method, headers: { accept: 'application/json', 'accept-language': req.headers['accept-language'] ?? '' } });
       res.writeHead(r.status, { 'content-type': r.headers.get('content-type') ?? 'application/json' }); res.end(Buffer.from(await r.arrayBuffer()));
     } catch { res.writeHead(502, { 'content-type': 'application/json' }); res.end('{"detail":"upstream unreachable"}'); }
     return;
