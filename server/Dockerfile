@@ -59,7 +59,7 @@ HEALTHCHECK --interval=20s --timeout=5s --start-period=40s --retries=3 \
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
 # Proxy headers are trusted only from the edge network (set by FORWARDED_ALLOW_IPS at run time).
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port 8001 --workers ${UVICORN_WORKERS:-2} --proxy-headers --forwarded-allow-ips \"${FORWARDED_ALLOW_IPS:-127.0.0.1}\" --timeout-graceful-shutdown 25"]
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port 8001 --workers ${UVICORN_WORKERS:-2} --proxy-headers --forwarded-allow-ips \"${FORWARDED_ALLOW_IPS:-127.0.0.1}\" --timeout-graceful-shutdown 25 --timeout-worker-healthcheck 30"]
 
 # --- test: the exact runtime image + locked test dependencies + the suite (CI and local runs) ---
 FROM runtime AS test

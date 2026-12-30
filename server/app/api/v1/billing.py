@@ -32,6 +32,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import time
 import uuid
 from collections import defaultdict, deque
@@ -62,6 +63,8 @@ from app.services import monitoring
 from app.services.payments import NotConfigured, ProviderError, demo_allowed
 
 log = logging.getLogger(__name__)
+
+_OWN_ORDER_ID = re.compile(r"[0-9a-f]{32}-\d{2,}")  # f"{order.id.hex}-{attempt:02d}"
 
 router = APIRouter(prefix="/me", tags=["payments"])
 webhook_router = APIRouter(prefix="/payments", tags=["payments"])
@@ -1534,6 +1537,10 @@ def _handle_webhook(raw: bytes, headers: dict) -> dict:
             db.rollback()
             log.warning("payment webhook %s failed: %s", event_type, type(exc).__name__)
             raise HTTPException(503, "Try again.") from None
+        if outcome == "IGNORED" and sig is None:
+            # Anyone can post here. A delivery Toss did not sign and that names nothing this server acts on is
+            # acknowledged and forgotten, so strangers cannot fill the table.
+            return {"ok": True, "duplicate": False}
         try:
             db.add(PaymentWebhookEvent(dedupe_key=dedupe, event_type=event_type, provider_order_id=provider_order_id,
                                        outcome=outcome, signature_valid=sig))
@@ -1548,6 +1555,8 @@ def _webhook_payment(db: Session, provider_order_id: str | None) -> str:
     if not provider_order_id:
         return "IGNORED"
     pay = db.scalar(select(Payment).where(Payment.provider == "toss", Payment.provider_order_id == provider_order_id))
+    if pay is None and not _OWN_ORDER_ID.fullmatch(provider_order_id):
+        return "IGNORED"  # not an order id this server could have issued: noise, not an alarm
     if pay is None:
         # Toss says a payment exists that this server never started. That is exactly the thing to be told about.
         monitoring.record("PAYMENT_ERROR", "payments.webhook", "webhook for a payment this server did not create",

@@ -33,6 +33,7 @@ from app.core.config import get_settings
 from app.models import Order, Payment, ServiceEngagement, User
 from app.models.business import PaymentCustomer, PaymentWebhookEvent, StudentPaymentMethod
 from app.models.enums import OrderStatus
+from app.models.v29_security import OpsEvent
 from app.services import billing as billing_svc
 from app.services.payments import ProviderError
 
@@ -772,6 +773,19 @@ def test_a_webhook_for_a_payment_nobody_started_is_recorded_as_unknown(client, t
     assert r.status_code == 200
     ev = db.scalar(select(PaymentWebhookEvent).where(PaymentWebhookEvent.provider_order_id == poid))
     assert ev.outcome == "UNKNOWN_PAYMENT"
+
+
+def test_unsigned_noise_is_acknowledged_but_never_stored(client, toss, db):
+    """Anyone can reach the public webhook URL: strangers must not be able to fill the table or raise alarms."""
+    def counts():
+        db.expire_all()
+        return (db.scalar(select(func.count()).select_from(PaymentWebhookEvent)),
+                db.scalar(select(func.count()).select_from(OpsEvent).where(OpsEvent.source == "payments.webhook")))
+    before = counts()
+    for body in ({}, {"eventType": "SOMETHING_ELSE", "data": {}}, {"eventType": "PAYMENT_STATUS_CHANGED", "data": {}},
+                 {"eventType": "PAYMENT_STATUS_CHANGED", "data": {"orderId": "not-ours", "status": "DONE"}}):
+        assert _hook(client, body).json() == {"ok": True, "duplicate": False}
+    assert counts() == before
 
 
 def test_a_signed_webhook_must_verify(client, toss):
