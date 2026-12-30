@@ -4,11 +4,26 @@
   "installCommand": "cd ../.. && npm ci --no-audit --no-fund",
   "buildCommand": "cd ../.. && npm run build -w @hangyul/student-web",
   "outputDirectory": "dist",
-  "rewrites": [
+  "routes": [
     {
-      "source": "/api/:path*",
-      "destination": "https://api.univ.talkhangyul.com/api/:path*"
-    },
+      "src": "^/api/(.*)$",
+      "dest": "https://api.univ.talkhangyul.com/api/$1",
+      "transforms": [
+        {
+          "type": "request.headers",
+          "op": "set",
+          "target": {
+            "key": "x-hg-edge"
+          },
+          "args": "$HG_EDGE_SECRET",
+          "env": [
+            "HG_EDGE_SECRET"
+          ]
+        }
+      ]
+    }
+  ],
+  "rewrites": [
     {
       "source": "/((?!assets/|data/).*)",
       "destination": "/index.html"

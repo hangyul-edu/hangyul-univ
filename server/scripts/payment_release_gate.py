@@ -225,8 +225,11 @@ def evidence_problems(verified: list[str], billing, s=None) -> list[str]:
 def rewrite_problems() -> list[str]:
     out = []
     for f in sorted((ROOT / "apps").glob("*-web/vercel.json")):
-        for r in json.loads(f.read_text()).get("rewrites", []):
-            if r.get("source", "").startswith("/api") and TUNNEL_OR_LAPTOP.search(r.get("destination", "")):
+        conf = json.loads(f.read_text())
+        targets = [r.get("destination", "") for r in conf.get("rewrites", []) if r.get("source", "").startswith("/api")]
+        targets += [r.get("dest", "") for r in conf.get("routes", []) if "/api" in r.get("src", "")]
+        for target in targets:
+            if TUNNEL_OR_LAPTOP.search(target):
                 out.append(f"{f.relative_to(ROOT)}: /api is served by a tunnel or a laptop, not by the production API.")
     return out
 

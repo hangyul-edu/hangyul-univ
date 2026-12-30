@@ -66,8 +66,17 @@ const configFor = (app, dir) => ({
   // before the public launch (`npm run release:preview-gate -- --launch --bundles off` then passes).
   ...(DESIGN_PREVIEW && app !== 'marketing' ? { build: { env: { VITE_ENABLE_DESIGN_PREVIEW: '1' } } } : {}),
   ...(app === 'marketing' ? { redirects: marketingExtras.redirects } : {}),
+  // A route rather than a rewrite: only routes can add a request header. HG_EDGE_SECRET (production environment variable
+  // of each Vercel project, never in the repository) proves to the API host that the request came through Vercel, so its
+  // X-Forwarded-For — the visitor's address, which signup sessions and login/OTP limits depend on — can be believed.
+  routes: [
+    {
+      src: '^/api/(.*)$',
+      dest: `${API_ORIGIN}/api/$1`,
+      transforms: [{ type: 'request.headers', op: 'set', target: { key: 'x-hg-edge' }, args: '$HG_EDGE_SECRET', env: ['HG_EDGE_SECRET'] }],
+    },
+  ],
   rewrites: [
-    { source: '/api/:path*', destination: `${API_ORIGIN}/api/:path*` },
     { source: '/((?!assets/|data/).*)', destination: '/index.html' },
   ],
   headers: [

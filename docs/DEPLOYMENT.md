@@ -57,10 +57,12 @@ COOP, Permissions-Policy. Marketing's CSP alone also permits Channel Talk and it
 
 ## 3. The `/api` rewrite and the production API
 
-Each app's `vercel.json` rewrites same-origin `/api/:path*` to `https://api.univ.talkhangyul.com/api/:path*`
+Each app's `vercel.json` routes same-origin `/api/*` to `https://api.univ.talkhangyul.com/api/*`
 (`API_ORIGIN` in `scripts/ops/gen-vercel.mjs`; regenerate, never edit the four files by hand). Because the browser
 stays same-origin, the refresh cookie (`HttpOnly`, `SameSite=Lax`, `Path=/api/v1/auth`) is first-party, CSP
-`connect-src 'self'` suffices and no CORS is involved.
+`connect-src 'self'` suffices and no CORS is involved. The route adds the secret `x-hg-edge` header (`HG_EDGE_SECRET`,
+production variable of all four Vercel projects and `/hangyul/prod/edge/` in Parameter Store); nginx believes the
+forwarded visitor address only with it, because signup sessions and login/OTP limits depend on that address.
 
 The API and the worker run on the AWS production host with `HG_ENV=production` (hangyul-infra: `deploy/compose/univ.yml`,
 `docs/operations.md`). A push to `main` that touches the backend runs `.github/workflows/backend.yml`: full test suite →
